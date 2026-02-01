@@ -1,0 +1,21 @@
+name: create_node
+description: Create a router or host node in an AS
+level: core
+parameters:
+  - name: name
+    type: string
+    required: true
+  - name: asn
+    type: int
+    required: true
+  - name: role
+    type: string
+    required: true
+    description: "router or host"
+
+steps:
+  - tool: create_node
+    args:
+      name: "{{ name }}"
+      asn: "{{ asn }}"
+      role: "{{ role }}"

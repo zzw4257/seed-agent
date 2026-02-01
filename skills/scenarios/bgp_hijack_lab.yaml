@@ -1,0 +1,79 @@
+name: bgp_hijack_lab
+description: Complete BGP hijacking demonstration with victim, attacker, and observer
+level: scenario
+parameters:
+  - name: victim_asn
+    type: int
+    required: false
+    default: 100
+  - name: attacker_asn
+    type: int
+    required: false
+    default: 200
+  - name: observer_asn
+    type: int
+    required: false
+    default: 300
+  - name: ix_asn
+    type: int
+    required: false
+    default: 1
+  - name: target_prefix
+    type: string
+    required: false
+    default: "10.100.0.0/24"
+
+steps:
+  # Victim AS
+  - tool: create_as
+    args: { asn: "{{ victim_asn }}" }
+  - tool: create_node
+    args: { name: "r{{ victim_asn }}", asn: "{{ victim_asn }}", role: "router" }
+  - tool: create_node
+    args: { name: "victim_host", asn: "{{ victim_asn }}", role: "host" }
+  - tool: connect_nodes
+    args: { node1: "victim_host", node2: "r{{ victim_asn }}" }
+  
+  # Attacker AS
+  - tool: create_as
+    args: { asn: "{{ attacker_asn }}" }
+  - tool: create_node
+    args: { name: "r{{ attacker_asn }}", asn: "{{ attacker_asn }}", role: "router" }
+  - tool: create_node
+    args: { name: "attacker_host", asn: "{{ attacker_asn }}", role: "host" }
+  - tool: connect_nodes
+    args: { node1: "attacker_host", node2: "r{{ attacker_asn }}" }
+  
+  # Observer AS
+  - tool: create_as
+    args: { asn: "{{ observer_asn }}" }
+  - tool: create_node
+    args: { name: "r{{ observer_asn }}", asn: "{{ observer_asn }}", role: "router" }
+  - tool: create_node
+    args: { name: "observer_host", asn: "{{ observer_asn }}", role: "host" }
+  - tool: connect_nodes
+    args: { node1: "observer_host", node2: "r{{ observer_asn }}" }
+  
+  # Create IX and connect all
+  - tool: create_ix
+    args: { asn: "{{ ix_asn }}", name: "ix{{ ix_asn }}" }
+  - tool: connect_to_ix
+    args: { node_name: "r{{ victim_asn }}", ix_asn: "{{ ix_asn }}" }
+  - tool: connect_to_ix
+    args: { node_name: "r{{ attacker_asn }}", ix_asn: "{{ ix_asn }}" }
+  - tool: connect_to_ix
+    args: { node_name: "r{{ observer_asn }}", ix_asn: "{{ ix_asn }}" }
+  
+  # Enable routing
+  - tool: enable_routing_layers
+    args: { layers: "Ebgp,Ibgp,Ospf" }
+  
+  # Configure peering (all peers)
+  - tool: configure_ix_peering
+    args: { ix_asn: "{{ ix_asn }}", asn1: "{{ victim_asn }}", asn2: "{{ observer_asn }}", relationship: "Peer" }
+  - tool: configure_ix_peering
+    args: { ix_asn: "{{ ix_asn }}", asn1: "{{ attacker_asn }}", asn2: "{{ observer_asn }}", relationship: "Peer" }
+  
+  # Render
+  - tool: render_simulation
+    args: {}

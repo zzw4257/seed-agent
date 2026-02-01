@@ -1,0 +1,13 @@
+name: create_as
+description: Create an Autonomous System with basic setup
+level: core
+parameters:
+  - name: asn
+    type: int
+    required: true
+    description: The AS number to create
+
+steps:
+  - tool: create_as
+    args:
+      asn: "{{ asn }}"

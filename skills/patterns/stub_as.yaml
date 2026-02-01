@@ -1,0 +1,38 @@
+name: stub_as
+description: Create a minimal AS with one router and one host connected
+level: pattern
+parameters:
+  - name: asn
+    type: int
+    required: true
+    description: The AS number
+  - name: router_prefix
+    type: string
+    required: false
+    default: "r"
+  - name: host_prefix
+    type: string
+    required: false
+    default: "h"
+
+steps:
+  - tool: create_as
+    args:
+      asn: "{{ asn }}"
+  
+  - tool: create_node
+    args:
+      name: "{{ router_prefix }}{{ asn }}"
+      asn: "{{ asn }}"
+      role: "router"
+  
+  - tool: create_node
+    args:
+      name: "{{ host_prefix }}{{ asn }}"
+      asn: "{{ asn }}"
+      role: "host"
+  
+  - tool: connect_nodes
+    args:
+      node1: "{{ host_prefix }}{{ asn }}"
+      node2: "{{ router_prefix }}{{ asn }}"

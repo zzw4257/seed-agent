@@ -1,0 +1,48 @@
+name: ix_peering
+description: Create an IX and connect two ASes with BGP peering
+level: pattern
+parameters:
+  - name: ix_asn
+    type: int
+    required: true
+    description: The IX ASN (e.g., 1)
+  - name: ix_name
+    type: string
+    required: false
+    default: "ix"
+  - name: as1
+    type: int
+    required: true
+    description: First AS number
+  - name: as2
+    type: int
+    required: true
+    description: Second AS number
+  - name: relationship
+    type: string
+    required: false
+    default: "Peer"
+    description: "Peer, Provider, or Customer"
+
+steps:
+  - tool: create_ix
+    args:
+      asn: "{{ ix_asn }}"
+      name: "{{ ix_name }}{{ ix_asn }}"
+  
+  - tool: connect_to_ix
+    args:
+      node_name: "r{{ as1 }}"
+      ix_asn: "{{ ix_asn }}"
+  
+  - tool: connect_to_ix
+    args:
+      node_name: "r{{ as2 }}"
+      ix_asn: "{{ ix_asn }}"
+  
+  - tool: configure_ix_peering
+    args:
+      ix_asn: "{{ ix_asn }}"
+      asn1: "{{ as1 }}"
+      asn2: "{{ as2 }}"
+      relationship: "{{ relationship }}"

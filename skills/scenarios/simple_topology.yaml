@@ -1,0 +1,57 @@
+name: simple_topology
+description: Create a complete 2-AS topology with IX peering, ready to deploy
+level: scenario
+parameters:
+  - name: as1
+    type: int
+    required: false
+    default: 100
+  - name: as2
+    type: int
+    required: false
+    default: 200
+  - name: ix_asn
+    type: int
+    required: false
+    default: 1
+
+steps:
+  # Create first AS (stub)
+  - tool: create_as
+    args: { asn: "{{ as1 }}" }
+  - tool: create_node
+    args: { name: "r{{ as1 }}", asn: "{{ as1 }}", role: "router" }
+  - tool: create_node
+    args: { name: "h{{ as1 }}", asn: "{{ as1 }}", role: "host" }
+  - tool: connect_nodes
+    args: { node1: "h{{ as1 }}", node2: "r{{ as1 }}" }
+  
+  # Create second AS (stub)
+  - tool: create_as
+    args: { asn: "{{ as2 }}" }
+  - tool: create_node
+    args: { name: "r{{ as2 }}", asn: "{{ as2 }}", role: "router" }
+  - tool: create_node
+    args: { name: "h{{ as2 }}", asn: "{{ as2 }}", role: "host" }
+  - tool: connect_nodes
+    args: { node1: "h{{ as2 }}", node2: "r{{ as2 }}" }
+  
+  # Create IX and peering
+  - tool: create_ix
+    args: { asn: "{{ ix_asn }}", name: "ix{{ ix_asn }}" }
+  - tool: connect_to_ix
+    args: { node_name: "r{{ as1 }}", ix_asn: "{{ ix_asn }}" }
+  - tool: connect_to_ix
+    args: { node_name: "r{{ as2 }}", ix_asn: "{{ ix_asn }}" }
+  
+  # Enable routing
+  - tool: enable_routing_layers
+    args: { layers: "Ebgp,Ibgp,Ospf" }
+  
+  # Configure peering
+  - tool: configure_ix_peering
+    args: { ix_asn: "{{ ix_asn }}", asn1: "{{ as1 }}", asn2: "{{ as2 }}", relationship: "Peer" }
+  
+  # Render
+  - tool: render_simulation
+    args: {}
