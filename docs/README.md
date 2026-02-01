@@ -1,0 +1,29 @@
+# SEED Platform Documentation Index
+
+This directory contains the comprehensive technical documentation for the SEED Agent and MCP Platform.
+
+## 📚 Documentation Suite
+
+### [1. MCP Server Design](1_MCP_SERVER_DESIGN.md)
+**The Foundation**: Underlying infrastructure that connects AI to the SEED Emulator.
+- FastMCP Architecture
+- Tool Registry (Infrastructure, Routing, Docker)
+- Runtime State Management
+
+### [2. Agent Architecture](2_AGENT_ARCHITECTURE.md)
+**The Intelligence**: How the AI processes requests and executes plans.
+- LangGraph State Machine
+- Specialized Nodes (Router, Planner, Debugger)
+- Agent State Schema
+
+### [3. Skill System](3_SKILL_SYSTEM.md)
+**The Capabilities**: The template engine that powers reliable execution.
+- 4-Level Hierarchy (Core, Pattern, Scenario, Tutorial)
+- YAML Structure
+- Jinja2 Rendering Engine
+
+### [4. Runtime Operations](4_RUNTIME_OPERATIONS.md)
+**The Manual**: How to configure, run, and test the system.
+- Environment Setup (.env)
+- CLI Usage
+- Testing & E2E Verification workflows
