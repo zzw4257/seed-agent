@@ -27,3 +27,9 @@ This directory contains the comprehensive technical documentation for the SEED A
 - Environment Setup (.env)
 - CLI Usage
 - Testing & E2E Verification workflows
+
+### [5. SeedOps (OPS Mode)](5_SEEDOPS_AGENT.md)
+**The Control Plane**: How the agent/CLI operates an already-running network.
+- Workspaces / attach strategies
+- Inventory + selectors
+- YAML playbooks, jobs, artifacts

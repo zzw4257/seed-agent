@@ -6,14 +6,18 @@ An AI agent built with LangGraph that can design and deploy network simulations 
 
 ```
 seed-agent/
-├── agent/           # Core agent logic
-│   ├── graph.py     # LangGraph state machine
-│   ├── nodes.py     # Agent nodes (planner, executor, verifier)
-│   ├── tools.py     # MCP tool wrappers
-│   └── state.py     # Agent state definitions
-├── mcp_client/      # MCP client for SEED server
-│   └── client.py    # MCP protocol client
-├── main.py          # Entry point
+├── agent/              # Core agent logic
+│   ├── graph.py        # LangGraph state machine (BUILD + OPS)
+│   ├── state.py        # Agent state definitions
+│   ├── core_nodes.py   # BUILD planner/executor/verifier
+│   ├── nodes/          # Router, designers, SeedOps nodes, debugger, summarizer
+│   ├── skills/         # YAML skill templates + renderer
+│   └── seedops/        # SeedOps plan models (client-side)
+├── mcp_client/         # MCP clients and SeedOps API wrapper
+│   ├── client.py       # Direct import + Streamable-HTTP clients
+│   └── seedops_api.py  # SeedOps JSON wrapper
+├── seedops_cli.py      # No-LLM SeedOps CLI (automation)
+├── main.py             # Natural language entry point (agent)
 ├── requirements.txt
 └── README.md
 ```
@@ -34,6 +38,37 @@ export SEED_MCP_SERVER_DIR=../seed-email-service/mcp-server
 # Then run the agent
 python main.py "Create a 3-AS topology with BGP peering"
 ```
+
+### Direct tool-call mode (no LLM)
+
+If you already know the exact MCP tool call, you can run it directly.
+The Router will bypass the LLM classifier for explicit tool calls:
+
+```bash
+python main.py 'workspace_list()'
+python main.py 'get_topology_summary()'
+```
+
+### Human confirmation (safety)
+
+By default, complex requests may go through a design + confirmation gate.
+To run non-interactively:
+
+```bash
+export SEED_AGENT_AUTO_CONFIRM=1
+```
+
+### Stateful interactive session (multi-turn)
+
+For a continuous session that keeps state between requests:
+
+```bash
+python run_interactive_mode.py
+```
+
+Tips:
+- Use `:help` to list commands
+- Use `:auto on|off` to toggle auto-confirm
 
 ### Remote-friendly (Streamable-HTTP) mode
 

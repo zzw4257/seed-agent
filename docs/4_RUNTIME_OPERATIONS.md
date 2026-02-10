@@ -34,10 +34,34 @@ python main.py "Create a BGP hijack lab with AS 100, 200, 300"
 ```
 
 **Flow**:
-1. Prints User Request.
-2. Shows Planner/Router decisions.
-3. Streams Tool Executions (✓/✗).
-4. Displays Final Summary.
+1. Router classifies request (BUILD vs OPS).
+2. For complex requests, generates a design and asks for confirmation.
+3. Executes tool calls (BUILD) or runs SeedOps playbooks as jobs (OPS).
+4. Displays a final summary report.
+
+**Non-interactive** (skip confirmation gate):
+```bash
+export SEED_AGENT_AUTO_CONFIRM=1
+```
+
+**Direct tool-call** (no LLM planning):
+```bash
+python main.py 'workspace_list()'
+```
+
+### 2.1.1 Stateful interactive session (Teacher Mode)
+
+For a continuous multi-turn session that keeps state between requests:
+
+```bash
+python run_interactive_mode.py
+```
+
+Built-in commands:
+- `:help` to show all commands
+- `:tools [filter]` to list tools
+- `:seedops ws` to list workspaces
+- `:auto on|off` to toggle auto-confirm in-session
 
 ### 2.2 Direct Tool Testing
 For debugging MCP tools without the LLM layer.
@@ -60,6 +84,20 @@ Suites:
 - `tests/test_agent.py`: Graph state logic.
 - `tests/test_skills.py`: YAML loader and renderer.
 - `tests/test_mcp_integration.py`: End-to-end tool chains.
+
+### 2.4 SeedOps CLI (No LLM, recommended for automation)
+Operate an already-running network without the LLM agent:
+
+```bash
+export SEED_MCP_CLIENT_MODE=http
+export SEED_MCP_URL=http://127.0.0.1:8000/mcp
+export SEED_MCP_TOKEN=...
+
+python seedops_cli.py workspace create --name lab1
+python seedops_cli.py workspace attach-compose --workspace-name lab1 --output-dir /path/to/output
+python seedops_cli.py routing bgp-summary --workspace-name lab1 --selector 'role: [Router, BorderRouter]'
+python seedops_cli.py playbook run --workspace-name lab1 --file ./playbook.yaml --follow
+```
 
 ## 3. Verification Workflow
 

@@ -9,23 +9,33 @@ The agent execution follows a structured graph defined in `agent/graph.py`.
 ```mermaid
 graph TD
     START --> Router
-    Router -->|Simple| Exec[Direct Executor]
-    Router -->|Pattern| Skill[Skill Executor]
-    Router -->|Scenario| Planner
-    
-    Planner --> Researcher
+    Router -->|BUILD + SIMPLE/QUERY| Direct[Direct Executor]
+    Router -->|BUILD + PATTERN| Skill[Skill Executor]
+    Router -->|BUILD + SCENARIO| Designer[Designer]
+    Router -->|OPS| OpsDesigner[SeedOps Designer]
+
+    Designer --> Confirm[Confirmation Gate]
+    OpsDesigner --> Confirm
+
+    Confirm -->|Approved (BUILD)| Researcher
     Researcher --> Planner
     Planner --> ExecNode[Executor]
-    
+
+    Confirm -->|Approved (OPS)| OpsPlanner[SeedOps Planner]
+    OpsPlanner --> OpsExec[SeedOps Executor]
+
+    Direct --> ExecNode
+    Skill --> ExecNode
+
     ExecNode --> Verifier
-    Verifier -->|Success| Summarizer
-    Verifier -->|Failure| Debugger
-    
+    Verifier -->|Complete| Summarizer
+    Verifier -->|More steps| ExecNode
+
+    ExecNode -->|Error| Debugger
     Debugger -->|Retry| ExecNode
     Debugger -->|Abort| Summarizer
-    
-    Exec --> Summarizer
-    Skill --> Summarizer
+
+    OpsExec --> Summarizer
     Summarizer --> END
 ```
 
@@ -34,13 +44,19 @@ Defined in `agent/state.py`.
 ```python
 class AgentState(TypedDict):
     user_request: str           # Original input
+    mode: str                  # BUILD | OPS
+    complexity: str            # SIMPLE | PATTERN | SCENARIO | QUERY
+    skill_match: Optional[str] # Skill template name (PATTERN)
     plan: Optional[str]         # Text plan from LLM
     plan_steps: List[str]       # Parsed ["tool(arg)", ...]
     current_step_index: int     # Execution pointer
     tool_calls: List[ToolCall]  # Execution history
+    seedops: dict               # OPS session context (workspace/job ids)
+    seedops_plan: dict          # OPS structured plan (JSON + YAML playbook)
     messages: List[dict]        # Chat context window
     is_complete: bool           # Termination flag
     verification_result: str    # Final check status
+    summary: str                # Final user-facing report (markdown)
 ```
 
 ## 4. Node Components
@@ -48,8 +64,14 @@ class AgentState(TypedDict):
 ### 4.1 Router (`agent/nodes/router.py`)
 **Purpose**: Determine the complexity of the request to optimize cost/latency.
 - **Input**: User Request.
-- **Logic**: LLM Classification into `SIMPLE`, `PATTERN`, `SCENARIO`, `QUERY`.
-- **Output**: Next node direction (`direct_executor` or `planner`).
+- **Logic**: LLM Classification into:
+  - `mode`: `BUILD` vs `OPS`
+  - `complexity`: `SIMPLE|PATTERN|SCENARIO|QUERY`
+  - optional `skill_match` for YAML skill templates
+- **Output**: Next node direction (`direct_executor`, `skill_executor`, `designer`, `seedops_designer`).
+- **Robustness**:
+  - If the user input is already an explicit tool call (e.g. `workspace_list()`), Router bypasses the LLM and routes to `direct_executor`.
+  - If the classifier fails or returns invalid JSON, Router falls back to keyword-based heuristics (prefer OPS when unsure).
 
 ### 4.2 Researcher (`agent/nodes/researcher.py`)
 **Purpose**: Gather context before making a plan.
@@ -88,6 +110,12 @@ class AgentState(TypedDict):
 **Purpose**: User facing reporting.
 - **Action**: Aggregates execution log into a concise markdown report.
 - **Stats**: Total operations, Success/Fail count.
+
+### 4.8 SeedOps nodes (`agent/nodes/seedops_*.py`)
+**Purpose**: Operate an already-running network via SeedOps tools.
+- **SeedOps Designer**: Produces an ops design for human approval (workspace attach strategy, selectors, checks).
+- **SeedOps Planner**: Produces a structured JSON plan containing a YAML playbook.
+- **SeedOps Executor**: Ensures workspace exists/attached, runs playbook as a job, follows status, optionally downloads artifacts.
 
 ## 5. Skill Engine Integration
 Instead of relying solely on LLM hallucination for complex topologies, the agent uses verified **YAML Templates**.
