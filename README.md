@@ -27,12 +27,32 @@ pip install -r requirements.txt
 ## Usage
 
 ```bash
-# Start the SEED MCP server first
-cd ../seed-email-service/mcp-server
-python server.py
+# Option A (local dev): direct import mode (no HTTP)
+export SEED_MCP_CLIENT_MODE=direct
+export SEED_MCP_SERVER_DIR=../seed-email-service/mcp-server
 
 # Then run the agent
 python main.py "Create a 3-AS topology with BGP peering"
+```
+
+### Remote-friendly (Streamable-HTTP) mode
+
+Start the MCP server as a long-running HTTP service:
+
+```bash
+cd ../seed-email-service/mcp-server
+export SEED_MCP_TOKEN=your-bearer-token
+export FASTMCP_HOST=0.0.0.0 FASTMCP_PORT=8000 FASTMCP_STREAMABLE_HTTP_PATH=/mcp
+python serve_http.py
+```
+
+Then point `seed-agent` at it:
+
+```bash
+export SEED_MCP_CLIENT_MODE=http
+export SEED_MCP_URL=http://127.0.0.1:8000/mcp
+export SEED_MCP_TOKEN=your-bearer-token
+python main.py "Attach to an already-running network and summarize BGP status"
 ```
 
 ## Features
