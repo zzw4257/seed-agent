@@ -3,6 +3,7 @@
 
 import os
 import sys
+import pytest
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 
 from dotenv import load_dotenv
@@ -12,12 +13,15 @@ from openai import OpenAI
 
 def test_mimo_connection():
     """Test MIMO API with official example."""
+    run_live = str(os.getenv("RUN_LIVE_LLM_TESTS", "")).strip().lower() in {"1", "true", "yes"}
+    if not run_live:
+        pytest.skip("Set RUN_LIVE_LLM_TESTS=1 to enable live MIMO API connectivity test.")
+
     print("Testing MIMO API connection...")
     
     api_key = os.getenv("MIMO_API_KEY") or os.getenv("OPENAI_API_KEY")
     if not api_key:
-        print("Error: No API key found")
-        return False
+        pytest.skip("No API key found (MIMO_API_KEY or OPENAI_API_KEY).")
     
     print(f"API Key: {api_key[:10]}...")
     print(f"Base URL: https://api.xiaomimimo.com/v1")
@@ -46,13 +50,11 @@ def test_mimo_connection():
         
         print(f"\n✓ MIMO API Connected!")
         print(f"Response: {completion.choices[0].message.content}")
-        return True
+        return
         
     except Exception as e:
-        print(f"\n✗ Error: {e}")
-        return False
+        pytest.fail(f"MIMO API connectivity test failed: {e}")
 
 
 if __name__ == "__main__":
-    success = test_mimo_connection()
-    sys.exit(0 if success else 1)
+    raise SystemExit(pytest.main([__file__, "-v"]))

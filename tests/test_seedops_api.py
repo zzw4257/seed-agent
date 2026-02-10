@@ -18,6 +18,8 @@ class FakeClient:
             return '{"workspace_id":"ws1","name":"lab1","created_at":1}'
         if tool_name == "workspace_list":
             return '{"workspaces":[{"workspace_id":"ws1","name":"lab1","attach_type":"compose","updated_at":1}]}'
+        if tool_name == "playbook_validate":
+            return '{"valid":false,"error":"bad playbook"}'
         if tool_name == "artifact_read_chunk":
             artifact_id = arguments["artifact_id"]
             offset = int(arguments.get("offset") or 0)
@@ -59,3 +61,9 @@ def test_seedops_api_download_artifact(tmp_path: Path):
     assert res["artifact_id"] == "a1"
     assert out.read_bytes() == b"hello world"
 
+
+def test_seedops_playbook_validate_returns_invalid_without_raising():
+    api = SeedOpsAPI(client=FakeClient())
+    res = api.playbook_validate("version: 1\nsteps: []\n")
+    assert res["valid"] is False
+    assert res["error"] == "bad playbook"
