@@ -1,0 +1,84 @@
+import json
+
+import pytest
+
+import seedagent_mcp.planner_llm as planner_llm
+
+
+def _valid_payload() -> str:
+    return json.dumps(
+        {
+            "workspace": {
+                "name": "lab1",
+                "attach": {
+                    "type": "compose",
+                    "output_dir": "/tmp/output",
+                    "label_prefix": "org.seedsecuritylabs.seedemu.meta.",
+                },
+            },
+            "playbook_yaml": "version: 1\nname: demo\ndefaults:\n  selector: {}\nsteps:\n  - action: workspace_refresh\n    id: refresh\n",
+            "follow_job": True,
+            "download_artifacts": False,
+            "artifacts_dir": "./seedops_artifacts",
+            "notes": ["ok"],
+        }
+    )
+
+
+def test_compile_llm_plan_valid_json(monkeypatch):
+    monkeypatch.setattr(planner_llm, "get_completion", lambda _messages: _valid_payload())
+
+    result = planner_llm.compile_llm_plan(
+        request="summarize bgp",
+        workspace_name="lab1",
+        attach_output_dir=None,
+        attach_name_regex=None,
+        policy_profile="read_only",
+        capabilities={"supported_actions": ["routing_bgp_summary"]},
+    )
+
+    assert result.workspace.name == "lab1"
+    assert "workspace_refresh" in result.playbook_yaml
+
+
+def test_compile_llm_plan_accepts_markdown_fenced_json(monkeypatch):
+    monkeypatch.setattr(planner_llm, "get_completion", lambda _messages: f"```json\n{_valid_payload()}\n```")
+
+    result = planner_llm.compile_llm_plan(
+        request="summarize bgp",
+        workspace_name="lab1",
+        attach_output_dir=None,
+        attach_name_regex=None,
+        policy_profile="read_only",
+        capabilities={},
+    )
+    assert result.playbook_yaml
+
+
+def test_compile_llm_plan_invalid_json_raises(monkeypatch):
+    monkeypatch.setattr(planner_llm, "get_completion", lambda _messages: "not-json")
+
+    with pytest.raises(planner_llm.LlmPlannerError):
+        planner_llm.compile_llm_plan(
+            request="summarize bgp",
+            workspace_name="lab1",
+            attach_output_dir=None,
+            attach_name_regex=None,
+            policy_profile="read_only",
+            capabilities={},
+        )
+
+
+def test_compile_llm_plan_schema_validation_raises(monkeypatch):
+    bad = json.dumps({"workspace": {"name": "lab1"}})
+    monkeypatch.setattr(planner_llm, "get_completion", lambda _messages: bad)
+
+    with pytest.raises(planner_llm.LlmPlannerError):
+        planner_llm.compile_llm_plan(
+            request="summarize bgp",
+            workspace_name="lab1",
+            attach_output_dir=None,
+            attach_name_regex=None,
+            policy_profile="read_only",
+            capabilities={},
+        )

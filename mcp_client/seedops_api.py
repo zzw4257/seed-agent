@@ -49,6 +49,9 @@ class SeedOpsAPI:
         return data
 
     # Workspace
+    def seedops_capabilities(self) -> Dict[str, Any]:
+        return self.call_json("seedops_capabilities", {})
+
     def workspace_create(self, name: str) -> Dict[str, Any]:
         return self.call_json("workspace_create", {"name": name})
 

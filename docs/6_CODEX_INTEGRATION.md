@@ -6,6 +6,10 @@ with the **SEED Agent** + **SeedOps MCP Server** stack to form a robust, scalabl
 
 Scope of this branch: vendor upstream Codex for study and define a concrete integration blueprint.
 
+**Project boundary (strict):** this integration is **Seed-Agent dedicated**.
+Always use a dedicated `CODEX_HOME` (recommended: `./.codex-seed-agent`, from repo root).
+Do **not** use global `~/.codex/config.toml` for this project.
+
 ---
 
 ## 0) What we already have (baseline)
@@ -43,7 +47,8 @@ Codex CLI is a strong candidate for that shell.
 ## 1) Why Codex CLI is a good outer shell
 
 From upstream Codex (vendored as a submodule under `third_party/codex`):
-- Codex is an MCP **client** that can connect to multiple MCP servers via `~/.codex/config.toml`.
+- Codex is an MCP **client** that can connect to multiple MCP servers via a `config.toml` under `CODEX_HOME`.
+- For this project, `CODEX_HOME` is always Seed-Agent dedicated (not global `~/.codex`).
 - Codex supports **Streamable-HTTP** MCP servers with `bearer_token` or `bearer_token_env_var`.
 - Codex has an execution-policy/sandbox stack (notably `shell-tool-mcp`) that separates:
   - sandboxed execution
@@ -147,7 +152,27 @@ Not recommended:
 
 ## 4) Codex config wiring (copy/paste)
 
-Codex uses `~/.codex/config.toml` and the `mcp_servers` map.
+This project uses a dedicated Codex home:
+
+```bash
+export CODEX_HOME=./.codex-seed-agent
+# forbidden for this project: ~/.codex/config.toml
+```
+
+Config path is `$CODEX_HOME/config.toml`, using the `mcp_servers` map.
+
+Generate config with helper script:
+
+```bash
+python scripts/render_codex_seed_config.py --write-codex-home --codex-home "$CODEX_HOME"
+# generated config defaults to profile = "seed_codex_ops"
+```
+
+`seed_codex_ops` includes project-specialized defaults:
+- TUI status line optimized for operations (`project-root`, `git-branch`, context/tokens)
+- pragmatic response style with concise outputs
+- `seedagent` as primary tool path, `seedops` as read-only debug surface
+- `web_search = "disabled"` by default for local deterministic workflows
 
 ### 4.1 SeedOps server (direct)
 
@@ -155,8 +180,8 @@ Codex uses `~/.codex/config.toml` and the `mcp_servers` map.
 [mcp_servers.seedops]
 url = "http://127.0.0.1:8000/mcp"
 bearer_token_env_var = "SEED_MCP_TOKEN"
-required = true
-tool_timeout_sec = 60
+required = false
+tool_timeout_sec = 120
 ```
 
 ### 4.2 Seed Agent MCP server (recommended, to be added)
@@ -165,13 +190,13 @@ tool_timeout_sec = 60
 [mcp_servers.seedagent]
 url = "http://127.0.0.1:8100/mcp"
 bearer_token_env_var = "SEED_AGENT_MCP_TOKEN"
-required = false
+required = true
 tool_timeout_sec = 300
 ```
 
 Notes:
 - `bearer_token_env_var` keeps secrets out of config.
-- keep SeedOps as `required=true` and Seed Agent optional while iterating.
+- current default profile uses `seedagent` as primary and `seedops` as optional debug surface.
 
 ---
 
@@ -232,6 +257,33 @@ Codex’s shell MCP uses “sandbox + escalation” for safe execution. For Seed
 
 1) `third_party/codex` submodule (done)
 2) This integration blueprint (this doc)
-3) (Next) A minimal `seedagent` MCP server skeleton + config snippet
-4) (Next) A small set of Codex-friendly operational “recipes” (playbook templates + prompts)
+3) `serve_seedagent_http.py` + `seedagent_mcp/` high-level MCP server (implemented)
+4) Codex config and bootstrap helpers:
+   - `configs/codex.seed.example.toml`
+   - `scripts/render_codex_seed_config.py`
+   - `scripts/seed_bootstrap_local.sh`
 
+---
+
+## 8) Implemented MVP status (2026-02-10)
+
+Current branch now includes an OPS-only MVP for the recommended architecture:
+
+- `Codex -> SeedAgent MCP -> SeedOps MCP`
+- LLM-first planner with deterministic fallback templates
+- read-only-first policy checks for `ops_exec`
+- optional end-to-end artifact download helper
+
+### SeedAgent MCP tool surface
+
+1) `seedagent_ops(request, workspace_name, attach_output_dir, attach_name_regex, policy_profile, follow_job, download_artifacts, artifacts_dir)`
+2) `seedagent_compile_playbook(request, workspace_name, attach_output_dir, attach_name_regex, policy_profile)`
+3) `seedagent_policy_check(command, policy_profile)`
+4) `seedagent_artifacts_download(job_id, out_dir, limit, chunk_bytes)`
+
+### SeedOps capability discovery
+
+SeedOps now exposes `seedops_capabilities()` so planners can discover:
+- supported playbook action surface
+- default execution limits
+- available tool names

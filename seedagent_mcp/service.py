@@ -1,0 +1,452 @@
+from __future__ import annotations
+
+import os
+import time
+import uuid
+from typing import Any, Callable
+
+from mcp_client.seedops_api import SeedOpsAPI, SeedOpsError
+
+from .models import ArtifactsDownloadResponse, CompiledPlanResponse, OpsRunResponse, PolicyCheckResponse, WorkspacePlan
+from .planner_fallback import compile_fallback_plan
+from .planner_llm import compile_llm_plan
+from .policy import check_playbook_policy, evaluate_command_policy, resolve_policy_profile
+
+
+_TERMINAL_JOB_STATUSES = {"succeeded", "succeeded_with_errors", "failed", "canceled", "interrupted"}
+_RISKY_REQUEST_HINTS = (
+    "inject_fault",
+    "fault",
+    "kill process",
+    "pkill",
+    "route add",
+    "route del",
+    "ip link down",
+    "disconnect interface",
+    "断网",
+    "注入故障",
+)
+
+
+class SeedAgentService:
+    """High-level orchestration service used by SeedAgent MCP tools."""
+
+    def __init__(
+        self,
+        *,
+        api_factory: Callable[[], SeedOpsAPI] | None = None,
+        llm_planner: Callable[..., Any] = compile_llm_plan,
+        fallback_planner: Callable[..., CompiledPlanResponse] = compile_fallback_plan,
+        sleep_fn: Callable[[float], None] = time.sleep,
+    ):
+        self._api_factory = api_factory or SeedOpsAPI
+        self._llm_planner = llm_planner
+        self._fallback_planner = fallback_planner
+        self._sleep = sleep_fn
+
+    def policy_check(self, *, command: str, policy_profile: str = "read_only") -> dict[str, Any]:
+        profile = resolve_policy_profile(policy_profile)
+        allowed, reason, requires_confirmation = evaluate_command_policy(command, profile)
+        payload = PolicyCheckResponse(
+            request_id=str(uuid.uuid4()),
+            status="ok" if allowed else "blocked",
+            warnings=[],
+            errors=[] if allowed else [reason],
+            command=str(command or ""),
+            policy_profile=profile,
+            allowed=allowed,
+            reason=reason,
+            requires_confirmation=requires_confirmation,
+        )
+        return payload.model_dump()
+
+    def compile_playbook(
+        self,
+        *,
+        request: str,
+        workspace_name: str = "lab1",
+        attach_output_dir: str | None = None,
+        attach_name_regex: str | None = None,
+        policy_profile: str = "read_only",
+        request_id: str | None = None,
+        follow_job: bool = True,
+        download_artifacts: bool = False,
+        artifacts_dir: str = "./seedops_artifacts",
+    ) -> dict[str, Any]:
+        rid = request_id or str(uuid.uuid4())
+        profile = resolve_policy_profile(policy_profile)
+        warnings: list[str] = []
+
+        if profile == "read_only" and any(hint in request.lower() for hint in _RISKY_REQUEST_HINTS):
+            blocked = CompiledPlanResponse(
+                request_id=rid,
+                status="blocked",
+                warnings=[],
+                errors=["Request contains risky intent that is blocked by read_only policy."],
+                planner_mode="template_fallback",
+                workspace=WorkspacePlan(name=workspace_name),
+                policy={
+                    "policy_profile": profile,
+                    "allowed": False,
+                    "blocked_reasons": ["risky intent in request"],
+                    "actions_checked": [],
+                    "requires_confirmation": False,
+                },
+                fallback_used=False,
+                follow_job=bool(follow_job),
+                download_artifacts=bool(download_artifacts),
+                artifacts_dir=str(artifacts_dir),
+                notes=[],
+            )
+            return blocked.model_dump()
+
+        capabilities: dict[str, Any] = {}
+        try:
+            api_for_caps = self._api_factory()
+            capabilities = api_for_caps.seedops_capabilities()
+        except Exception as exc:
+            warnings.append(f"Unable to fetch seedops capabilities: {exc}")
+
+        llm_error: Exception | None = None
+        try:
+            llm_plan = self._llm_planner(
+                request=request,
+                workspace_name=workspace_name,
+                attach_output_dir=attach_output_dir,
+                attach_name_regex=attach_name_regex,
+                policy_profile=profile,
+                capabilities=capabilities,
+            )
+            compiled = CompiledPlanResponse(
+                request_id=rid,
+                status="ok",
+                warnings=list(warnings),
+                errors=[],
+                planner_mode="llm_primary",
+                playbook_yaml=llm_plan.playbook_yaml,
+                workspace=llm_plan.workspace,
+                policy={"policy_profile": profile},
+                fallback_used=False,
+                follow_job=bool(follow_job),
+                download_artifacts=bool(download_artifacts),
+                artifacts_dir=str(artifacts_dir or llm_plan.artifacts_dir),
+                notes=list(llm_plan.notes or []),
+            )
+        except Exception as exc:
+            llm_error = exc
+            compiled = self._fallback_planner(
+                request_id=rid,
+                request=request,
+                workspace_name=workspace_name,
+                attach_output_dir=attach_output_dir,
+                attach_name_regex=attach_name_regex,
+                policy_profile=profile,
+                fallback_reason=str(exc),
+            )
+            compiled.follow_job = bool(follow_job)
+            compiled.download_artifacts = bool(download_artifacts)
+            compiled.artifacts_dir = str(artifacts_dir or compiled.artifacts_dir)
+            compiled.warnings.extend(warnings)
+
+        policy_eval = check_playbook_policy(compiled.playbook_yaml or "", profile)
+        compiled.policy = {**compiled.policy, **policy_eval}
+
+        if not bool(policy_eval.get("allowed", False)) and compiled.planner_mode == "llm_primary":
+            # Deterministic downgrade when LLM plan violates read-only policy.
+            fallback = self._fallback_planner(
+                request_id=rid,
+                request=request,
+                workspace_name=workspace_name,
+                attach_output_dir=attach_output_dir,
+                attach_name_regex=attach_name_regex,
+                policy_profile=profile,
+                fallback_reason="LLM plan violated policy",
+            )
+            fallback.follow_job = bool(follow_job)
+            fallback.download_artifacts = bool(download_artifacts)
+            fallback.artifacts_dir = str(artifacts_dir or fallback.artifacts_dir)
+            fallback.warnings.extend(compiled.warnings)
+            fallback.warnings.append("LLM plan violated policy; switched to template fallback.")
+            fallback.policy = {**fallback.policy, **check_playbook_policy(fallback.playbook_yaml or "", profile)}
+            compiled = fallback
+
+        if llm_error is not None and compiled.planner_mode == "template_fallback":
+            compiled.warnings.append(f"LLM planner unavailable: {llm_error}")
+
+        if compiled.status == "ok" and not bool(compiled.policy.get("allowed", False)):
+            compiled.status = "blocked"
+            blocked_reasons = list(compiled.policy.get("blocked_reasons") or [])
+            compiled.errors.extend(blocked_reasons or ["policy blocked generated playbook"]) 
+
+        if compiled.status == "ok" and compiled.workspace is None:
+            compiled.status = "error"
+            compiled.errors.append("compiled workspace is missing")
+
+        return compiled.model_dump()
+
+    def run_ops(
+        self,
+        *,
+        request: str,
+        workspace_name: str = "lab1",
+        attach_output_dir: str | None = None,
+        attach_name_regex: str | None = None,
+        policy_profile: str = "read_only",
+        follow_job: bool = True,
+        download_artifacts: bool = False,
+        artifacts_dir: str = "./seedops_artifacts",
+    ) -> dict[str, Any]:
+        rid = str(uuid.uuid4())
+        compiled_dict = self.compile_playbook(
+            request=request,
+            workspace_name=workspace_name,
+            attach_output_dir=attach_output_dir,
+            attach_name_regex=attach_name_regex,
+            policy_profile=policy_profile,
+            request_id=rid,
+            follow_job=follow_job,
+            download_artifacts=download_artifacts,
+            artifacts_dir=artifacts_dir,
+        )
+        compiled = CompiledPlanResponse.model_validate(compiled_dict)
+
+        if compiled.status != "ok":
+            resp = OpsRunResponse(
+                request_id=rid,
+                status=compiled.status,
+                warnings=list(compiled.warnings),
+                errors=list(compiled.errors),
+                compiled_plan=compiled,
+                job={},
+                artifacts={},
+                summary={"message": "Execution skipped due to plan status."},
+            )
+            return resp.model_dump()
+
+        try:
+            api = self._api_factory()
+        except Exception as exc:
+            resp = OpsRunResponse(
+                request_id=rid,
+                status="upstream_error",
+                warnings=list(compiled.warnings),
+                errors=[f"failed to initialize SeedOps API: {exc}"],
+                compiled_plan=compiled,
+            )
+            return resp.model_dump()
+
+        try:
+            workspace = compiled.workspace or WorkspacePlan(name=workspace_name)
+            workspace_id = self._ensure_workspace(api, workspace.name)
+            if workspace.attach is not None:
+                if workspace.attach.type == "compose":
+                    api.workspace_attach_compose(workspace_id, workspace.attach.output_dir or "")
+                else:
+                    api.workspace_attach_labels(
+                        workspace_id,
+                        workspace.attach.name_regex or "",
+                        label_prefix=workspace.attach.label_prefix,
+                    )
+
+            validation = api.playbook_validate(compiled.playbook_yaml or "")
+            if not bool(validation.get("valid", False)):
+                resp = OpsRunResponse(
+                    request_id=rid,
+                    status="error",
+                    warnings=list(compiled.warnings),
+                    errors=[f"playbook validation failed: {validation.get('error') or 'invalid playbook'}"],
+                    compiled_plan=compiled,
+                    summary={"validation": validation},
+                )
+                return resp.model_dump()
+
+            run_result = api.playbook_run(workspace_id, compiled.playbook_yaml or "")
+            job_id = str(run_result.get("job_id") or "")
+            if not job_id:
+                raise SeedOpsError("playbook_run did not return job_id")
+
+            final_job: dict[str, Any] = {}
+            job_steps: dict[str, Any] = {}
+            terminal_status = "queued"
+            if compiled.follow_job:
+                terminal_status, final_job, job_steps = self._follow_job(api, job_id)
+            else:
+                terminal_status = str((run_result.get("status") or "queued"))
+
+            artifacts = api.artifacts_list(job_id, limit=200)
+            downloaded: list[dict[str, Any]] = []
+            if compiled.download_artifacts:
+                downloaded = self._download_artifacts(
+                    api,
+                    artifacts=artifacts,
+                    out_dir=compiled.artifacts_dir,
+                    chunk_bytes=65536,
+                )
+
+            status = "ok"
+            errors: list[str] = []
+            if compiled.follow_job and terminal_status not in {"succeeded", "succeeded_with_errors"}:
+                status = "error"
+                errors.append(f"job finished with status: {terminal_status}")
+
+            summary = {
+                "workspace_id": workspace_id,
+                "job_id": job_id,
+                "job_status": terminal_status,
+                "artifact_count": len(artifacts.get("artifacts") or []),
+                "downloaded_count": len(downloaded),
+            }
+
+            resp = OpsRunResponse(
+                request_id=rid,
+                status=status,
+                warnings=list(compiled.warnings),
+                errors=errors,
+                compiled_plan=compiled,
+                job={
+                    "run": run_result,
+                    "final": final_job,
+                    "steps": job_steps,
+                },
+                artifacts={
+                    "list": artifacts,
+                    "downloaded": downloaded,
+                },
+                summary=summary,
+            )
+            return resp.model_dump()
+        except TimeoutError as exc:
+            resp = OpsRunResponse(
+                request_id=rid,
+                status="timeout",
+                warnings=list(compiled.warnings),
+                errors=[str(exc)],
+                compiled_plan=compiled,
+            )
+            return resp.model_dump()
+        except SeedOpsError as exc:
+            resp = OpsRunResponse(
+                request_id=rid,
+                status="upstream_error",
+                warnings=list(compiled.warnings),
+                errors=[str(exc)],
+                compiled_plan=compiled,
+            )
+            return resp.model_dump()
+        except Exception as exc:
+            resp = OpsRunResponse(
+                request_id=rid,
+                status="error",
+                warnings=list(compiled.warnings),
+                errors=[str(exc)],
+                compiled_plan=compiled,
+            )
+            return resp.model_dump()
+
+    def download_artifacts(
+        self,
+        *,
+        job_id: str,
+        out_dir: str = "./seedops_artifacts",
+        limit: int = 200,
+        chunk_bytes: int = 65536,
+    ) -> dict[str, Any]:
+        rid = str(uuid.uuid4())
+        try:
+            api = self._api_factory()
+            artifacts = api.artifacts_list(job_id, limit=int(limit))
+            downloaded = self._download_artifacts(
+                api,
+                artifacts=artifacts,
+                out_dir=out_dir,
+                chunk_bytes=int(chunk_bytes),
+            )
+            payload = ArtifactsDownloadResponse(
+                request_id=rid,
+                status="ok",
+                warnings=[],
+                errors=[],
+                job_id=job_id,
+                out_dir=str(out_dir),
+                downloaded=downloaded,
+            )
+            return payload.model_dump()
+        except SeedOpsError as exc:
+            payload = ArtifactsDownloadResponse(
+                request_id=rid,
+                status="upstream_error",
+                warnings=[],
+                errors=[str(exc)],
+                job_id=job_id,
+                out_dir=str(out_dir),
+                downloaded=[],
+            )
+            return payload.model_dump()
+        except Exception as exc:
+            payload = ArtifactsDownloadResponse(
+                request_id=rid,
+                status="error",
+                warnings=[],
+                errors=[str(exc)],
+                job_id=job_id,
+                out_dir=str(out_dir),
+                downloaded=[],
+            )
+            return payload.model_dump()
+
+    def _ensure_workspace(self, api: SeedOpsAPI, workspace_name: str) -> str:
+        rows = api.workspace_list().get("workspaces", []) or []
+        for row in rows:
+            if isinstance(row, dict) and row.get("name") == workspace_name:
+                return str(row.get("workspace_id"))
+
+        created = api.workspace_create(workspace_name)
+        workspace_id = str(created.get("workspace_id") or "")
+        if not workspace_id:
+            raise SeedOpsError("workspace_create did not return workspace_id")
+        return workspace_id
+
+    def _follow_job(
+        self,
+        api: SeedOpsAPI,
+        job_id: str,
+        *,
+        poll_interval_seconds: float = 0.5,
+        timeout_seconds: float = 300.0,
+    ) -> tuple[str, dict[str, Any], dict[str, Any]]:
+        deadline = time.monotonic() + max(1.0, float(timeout_seconds))
+        while True:
+            current = api.job_get(job_id)
+            job = current.get("job") if isinstance(current, dict) else {}
+            status = str((job or {}).get("status") or "")
+            if status in _TERMINAL_JOB_STATUSES:
+                steps = api.job_steps_list(job_id, since_step_id=0, limit=200)
+                return status, current, steps
+            if time.monotonic() > deadline:
+                raise TimeoutError(f"job follow timed out for job_id={job_id}, status={status}")
+            self._sleep(max(0.1, float(poll_interval_seconds)))
+
+    def _download_artifacts(
+        self,
+        api: SeedOpsAPI,
+        *,
+        artifacts: dict[str, Any],
+        out_dir: str,
+        chunk_bytes: int,
+    ) -> list[dict[str, Any]]:
+        rows = artifacts.get("artifacts", []) if isinstance(artifacts, dict) else []
+        out_dir_abs = os.path.abspath(str(out_dir or "./seedops_artifacts"))
+        os.makedirs(out_dir_abs, exist_ok=True)
+
+        downloaded: list[dict[str, Any]] = []
+        for row in rows:
+            if not isinstance(row, dict):
+                continue
+            artifact_id = str(row.get("artifact_id") or "")
+            name = str(row.get("name") or "artifact").replace("/", "_")
+            if not artifact_id:
+                continue
+            out_path = os.path.join(out_dir_abs, name)
+            dl = api.download_artifact(artifact_id, out_path=out_path, chunk_bytes=int(chunk_bytes))
+            downloaded.append(dl)
+        return downloaded

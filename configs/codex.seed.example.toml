@@ -1,0 +1,69 @@
+# Seed-Agent dedicated Codex MCP wiring (local example)
+# Do NOT place this in ~/.codex/config.toml.
+# Recommended: export CODEX_HOME=./.codex-seed-agent
+# Then write to $CODEX_HOME/config.toml.
+
+profile = "seed_codex_ops"
+hide_agent_reasoning = true
+
+developer_instructions = """你是 seed-codex（Seed-Agent 项目特化模式）。
+
+执行与交互约束：
+1) 优先调用高层工具 `seedagent_ops` / `seedagent_compile_playbook`；
+2) `seedops_*` 仅用于只读调试与定位，不作为默认主路径；
+3) 默认策略是 read_only，涉及写操作或破坏性动作时先调用 `seedagent_policy_check`；
+4) 若信息不足（如缺少 attach 参数），明确返回缺失字段并给下一步最小命令；
+5) 输出用中文、简洁、结构化，优先给可执行结论与下一步。
+"""
+
+[profiles.seed_codex_ops]
+approval_policy = "on-request"
+sandbox_mode = "workspace-write"
+personality = "pragmatic"
+model_reasoning_effort = "medium"
+model_verbosity = "low"
+web_search = "disabled"
+
+[tui]
+experimental_mode = "default"
+alternate_screen = "never"
+animations = false
+show_tooltips = false
+status_line = [
+  "project-root",
+  "git-branch",
+  "model-with-reasoning",
+  "context-remaining",
+  "used-tokens",
+]
+
+[mcp_servers.seedagent]
+url = "http://127.0.0.1:8100/mcp"
+bearer_token_env_var = "SEED_AGENT_MCP_TOKEN"
+required = true
+tool_timeout_sec = 300
+enabled_tools = [
+  "seedagent_ops",
+  "seedagent_compile_playbook",
+  "seedagent_policy_check",
+  "seedagent_artifacts_download",
+]
+
+[mcp_servers.seedops]
+url = "http://127.0.0.1:8000/mcp"
+bearer_token_env_var = "SEED_MCP_TOKEN"
+required = false
+tool_timeout_sec = 120
+enabled_tools = [
+  "seedops_capabilities",
+  "workspace_list",
+  "workspace_get",
+  "inventory_list_nodes",
+  "routing_bgp_summary",
+  "ops_logs",
+  "job_get",
+  "job_steps_list",
+  "artifacts_list",
+  "artifact_read",
+  "artifact_read_chunk",
+]

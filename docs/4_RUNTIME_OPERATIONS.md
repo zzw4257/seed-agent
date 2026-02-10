@@ -99,6 +99,39 @@ python seedops_cli.py routing bgp-summary --workspace-name lab1 --selector 'role
 python seedops_cli.py playbook run --workspace-name lab1 --file ./playbook.yaml --follow
 ```
 
+### 2.5 SeedAgent MCP (Codex-facing high-level server)
+
+Start SeedOps first, then run SeedAgent MCP:
+
+```bash
+# In seed-email-service/mcp-server
+export SEED_MCP_TOKEN=...
+export FASTMCP_HOST=127.0.0.1 FASTMCP_PORT=8000 FASTMCP_STREAMABLE_HTTP_PATH=/mcp
+python serve_http.py
+
+# In seed-agent
+export SEED_AGENT_MCP_TOKEN=...
+export SEED_MCP_CLIENT_MODE=http
+export SEED_MCP_URL=http://127.0.0.1:8000/mcp
+export SEED_MCP_TOKEN=...
+python serve_seedagent_http.py
+```
+
+Tools exposed by SeedAgent MCP:
+- `seedagent_ops`
+- `seedagent_compile_playbook`
+- `seedagent_policy_check`
+- `seedagent_artifacts_download`
+
+Codex config must be project-scoped (Seed-Agent dedicated), not global:
+
+```bash
+export CODEX_HOME=./.codex-seed-agent
+python scripts/render_codex_seed_config.py --write-codex-home --codex-home "$CODEX_HOME"
+# generated config uses profile = "seed_codex_ops"
+# forbidden for this repo workflow: ~/.codex/config.toml
+```
+
 ## 3. Verification Workflow
 
 ### 3.1 Docker E2E Testing

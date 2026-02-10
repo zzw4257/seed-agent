@@ -1,118 +1,196 @@
-# SEED Emulator LangGraph Agent
+# Seed Agent
 
-An AI agent built with LangGraph that can design and deploy network simulations using the SEED Emulator MCP Server.
+`seed-agent` is the high-level intelligence and orchestration layer for SEED Emulator.
+It supports natural-language planning, deterministic tool workflows, and a project-specialized
+`seed-codex` outer shell that closes the loop:
 
-## Architecture
+`Codex -> SeedAgent MCP -> SeedOps MCP -> running SEED network`
 
+---
+
+## What this repository provides
+
+- **LLM-driven agent** for BUILD/OPS flows via LangGraph.
+- **SeedAgent MCP server** with stable high-level tools for external clients.
+- **SeedOps client wrappers + CLI** for deterministic automation without LLM.
+- **Policy-first OPS orchestration** (`read_only` default + blocking semantics).
+- **Seed-Codex integration** using project-scoped `CODEX_HOME` only.
+
+---
+
+## Architecture (closed-loop view)
+
+```text
+User / seed-codex
+        |
+        v
+seed-agent (this repo)
+  - main.py / run_interactive_mode.py
+  - serve_seedagent_http.py
+  - seedagent_mcp/* (planner + policy + orchestration)
+        |
+        v
+seed-email-service/mcp-server (SeedOps)
+  - workspaces / inventory / selectors
+  - playbooks / jobs / artifacts
+        |
+        v
+Docker/Compose simulation runtime
 ```
-seed-agent/
-├── agent/              # Core agent logic
-│   ├── graph.py        # LangGraph state machine (BUILD + OPS)
-│   ├── state.py        # Agent state definitions
-│   ├── core_nodes.py   # BUILD planner/executor/verifier
-│   ├── nodes/          # Router, designers, SeedOps nodes, debugger, summarizer
-│   ├── skills/         # YAML skill templates + renderer
-│   └── seedops/        # SeedOps plan models (client-side)
-├── mcp_client/         # MCP clients and SeedOps API wrapper
-│   ├── client.py       # Direct import + Streamable-HTTP clients
-│   └── seedops_api.py  # SeedOps JSON wrapper
-├── seedops_cli.py      # No-LLM SeedOps CLI (automation)
-├── main.py             # Natural language entry point (agent)
-├── requirements.txt
-└── README.md
-```
 
-## Setup
+---
+
+## Quick Start
+
+### 1) Install
 
 ```bash
 pip install -r requirements.txt
 ```
 
-## Usage
+### 2) Configure env
 
 ```bash
-# Option A (local dev): direct import mode (no HTTP)
-export SEED_MCP_CLIENT_MODE=direct
-export SEED_MCP_SERVER_DIR=../seed-email-service/mcp-server
-
-# Then run the agent
-python main.py "Create a 3-AS topology with BGP peering"
+cp .env.example .env
 ```
 
-### Direct tool-call mode (no LLM)
+At minimum, prepare:
 
-If you already know the exact MCP tool call, you can run it directly.
-The Router will bypass the LLM classifier for explicit tool calls:
+- `SEED_MCP_TOKEN` (SeedOps MCP auth)
+- `SEED_AGENT_MCP_TOKEN` (SeedAgent MCP auth)
+- LLM credentials/model if using natural-language planning
+
+### 3) Bring up SeedOps + SeedAgent (one command)
 
 ```bash
-python main.py 'workspace_list()'
-python main.py 'get_topology_summary()'
+bash scripts/seed_bootstrap_local.sh
 ```
 
-### Human confirmation (safety)
+The bootstrap script:
 
-By default, complex requests may go through a design + confirmation gate.
-To run non-interactively:
+- starts `seed-email-service/mcp-server/serve_http.py`
+- starts `serve_seedagent_http.py`
+- generates project-scoped Codex config under `CODEX_HOME` (default `./.codex-seed-agent`)
+- explicitly forbids global `~/.codex/config.toml`
+
+---
+
+## Runtime Modes
+
+### A) Agent mode (natural language)
 
 ```bash
-export SEED_AGENT_AUTO_CONFIRM=1
+export SEED_MCP_CLIENT_MODE=http
+export SEED_MCP_URL=http://127.0.0.1:8000/mcp
+python main.py "Attach to /path/to/output and summarize BGP"
 ```
 
-### Stateful interactive session (multi-turn)
-
-For a continuous session that keeps state between requests:
+### B) Interactive session (stateful multi-turn)
 
 ```bash
 python run_interactive_mode.py
 ```
 
 Tips:
-- Use `:help` to list commands
-- Use `:auto on|off` to toggle auto-confirm
 
-### Remote-friendly (Streamable-HTTP) mode
+- `:help` list commands
+- `:auto on|off` toggle auto confirmation
 
-Start the MCP server as a long-running HTTP service:
-
-```bash
-cd ../seed-email-service/mcp-server
-export SEED_MCP_TOKEN=your-bearer-token
-export FASTMCP_HOST=0.0.0.0 FASTMCP_PORT=8000 FASTMCP_STREAMABLE_HTTP_PATH=/mcp
-python serve_http.py
-```
-
-Then point `seed-agent` at it:
-
-```bash
-export SEED_MCP_CLIENT_MODE=http
-export SEED_MCP_URL=http://127.0.0.1:8000/mcp
-export SEED_MCP_TOKEN=your-bearer-token
-python main.py "Attach to an already-running network and summarize BGP status"
-```
-
-### Programmatic SeedOps wrapper
-
-For scripts (no LLM), use `mcp_client.SeedOpsAPI` and JSON-returning tools:
-
-```bash
-python demo_seedops_http_ops.py /path/to/seedemu/output_dir
-```
-
-### SeedOps CLI (recommended for automation)
-
-`seedops_cli.py` is a no-LLM CLI for operating already-running networks:
+### C) Deterministic automation (no LLM)
 
 ```bash
 python seedops_cli.py workspace create --name lab1
 python seedops_cli.py workspace attach-compose --workspace-name lab1 --output-dir /path/to/output
-python seedops_cli.py inventory list-nodes --workspace-name lab1 --selector 'role: [Router, BorderRouter]'
 python seedops_cli.py routing bgp-summary --workspace-name lab1 --selector 'role: [Router, BorderRouter]'
-python seedops_cli.py playbook run --workspace-name lab1 --file ./playbook.yaml --follow
 ```
 
-## Features
+### D) Direct MCP tool-call passthrough
 
-- Natural language → Network topology
-- Automatic verification
-- Error recovery
-- Multi-step planning
+```bash
+python main.py 'workspace_list()'
+python main.py 'get_topology_summary()'
+```
+
+---
+
+## SeedAgent MCP API surface
+
+`serve_seedagent_http.py` exposes four high-level tools:
+
+- `seedagent_ops(...)`
+- `seedagent_compile_playbook(...)`
+- `seedagent_policy_check(...)`
+- `seedagent_artifacts_download(...)`
+
+Response statuses are machine-routable:
+
+- `ok`
+- `needs_input`
+- `blocked`
+- `upstream_error`
+- `timeout`
+- `error`
+
+---
+
+## Seed-Codex project specialization
+
+This repository ships a dedicated Codex profile (`seed_codex_ops`) with:
+
+- project-scoped config (`CODEX_HOME=./.codex-seed-agent`)
+- high-level tool preference (`seedagent_*` first)
+- read-only-first behavioral guidance for OPS requests
+- concise Chinese operator-style output defaults
+
+Generate config:
+
+```bash
+export CODEX_HOME=./.codex-seed-agent
+python scripts/render_codex_seed_config.py --write-codex-home --codex-home "$CODEX_HOME"
+```
+
+Related files:
+
+- `configs/codex.seed.example.toml`
+- `configs/codex.seed.generated.toml`
+- `scripts/render_codex_seed_config.py`
+- `scripts/seed_bootstrap_local.sh`
+
+---
+
+## Repository map
+
+```text
+seed-agent/
+├── agent/                # LangGraph workflow and node implementations
+├── llm/                  # Model provider wiring
+├── mcp_client/           # SeedOps client wrappers
+├── seedagent_mcp/        # SeedAgent MCP contracts/planner/policy/service
+├── scripts/              # Bootstrap + config generation utilities
+├── tests/                # Unit tests for policy/planner/tools
+├── main.py               # Agent entry
+├── run_interactive_mode.py
+├── seedops_cli.py        # deterministic ops CLI
+└── serve_seedagent_http.py
+```
+
+---
+
+## Documentation
+
+- Docs entry: `docs/README.md`
+- Runtime and operations: `docs/4_RUNTIME_OPERATIONS.md`
+- SeedOps operating guide: `docs/5_SEEDOPS_AGENT.md`
+- Codex integration and boundaries: `docs/6_CODEX_INTEGRATION.md`
+
+Cross-repo reference:
+
+- SeedOps server manual: `../seed-email-service/docs/user_manual/mcp_seedops.md`
+
+---
+
+## Quality checks
+
+```bash
+pytest -q
+```

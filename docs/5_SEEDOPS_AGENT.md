@@ -105,3 +105,36 @@ Selectors let you target thousands of containers without enumerating names:
 - `labels`: `{key: value}` exact-match constraints
 
 All specified fields are ANDed together; list values are OR.
+
+## 6) High-level SeedAgent MCP tools (Codex-facing)
+
+This repository also exposes a high-level MCP server (`serve_seedagent_http.py`) so
+outer-shell clients such as Codex can use a stable ops surface while SeedAgent
+handles planning + execution details.
+
+SeedAgent tool surface:
+- `seedagent_ops(...)`
+- `seedagent_compile_playbook(...)`
+- `seedagent_policy_check(...)`
+- `seedagent_artifacts_download(...)`
+
+Codex config for this flow is Seed-Agent dedicated only:
+
+```bash
+export CODEX_HOME=./.codex-seed-agent
+python scripts/render_codex_seed_config.py --write-codex-home --codex-home "$CODEX_HOME"
+# generated config uses profile = "seed_codex_ops"
+# do not use ~/.codex/config.toml in this project
+```
+
+Recommended startup sequence:
+1. Start SeedOps HTTP server (`../seed-email-service/mcp-server/serve_http.py`)
+2. Start SeedAgent HTTP server (`serve_seedagent_http.py`) with:
+
+```bash
+export SEED_AGENT_MCP_TOKEN=your-seedagent-token
+export SEED_MCP_CLIENT_MODE=http
+export SEED_MCP_URL=http://127.0.0.1:8000/mcp
+export SEED_MCP_TOKEN=your-seedops-token
+python serve_seedagent_http.py
+```
