@@ -33,3 +33,9 @@ This directory contains the comprehensive technical documentation for the SEED A
 - Workspaces / attach strategies
 - Inventory + selectors
 - YAML playbooks, jobs, artifacts
+
+### [6. Codex CLI Integration](6_CODEX_INTEGRATION.md)
+**The Outer Shell**: How to combine Codex CLI with Seed Agent + SeedOps as an operator-grade control plane.
+- MCP server wiring via `~/.codex/config.toml`
+- Recommended architecture (Codex → Seed Agent → SeedOps)
+- Policy / safety design inspired by Codex sandboxing
