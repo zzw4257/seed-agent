@@ -63,6 +63,18 @@ For scripts (no LLM), use `mcp_client.SeedOpsAPI` and JSON-returning tools:
 python demo_seedops_http_ops.py /path/to/seedemu/output_dir
 ```
 
+### SeedOps CLI (recommended for automation)
+
+`seedops_cli.py` is a no-LLM CLI for operating already-running networks:
+
+```bash
+python seedops_cli.py workspace create --name lab1
+python seedops_cli.py workspace attach-compose --workspace-name lab1 --output-dir /path/to/output
+python seedops_cli.py inventory list-nodes --workspace-name lab1 --selector 'role: [Router, BorderRouter]'
+python seedops_cli.py routing bgp-summary --workspace-name lab1 --selector 'role: [Router, BorderRouter]'
+python seedops_cli.py playbook run --workspace-name lab1 --file ./playbook.yaml --follow
+```
+
 ## Features
 
 - Natural language → Network topology
