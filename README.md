@@ -55,6 +55,14 @@ export SEED_MCP_TOKEN=your-bearer-token
 python main.py "Attach to an already-running network and summarize BGP status"
 ```
 
+### Programmatic SeedOps wrapper
+
+For scripts (no LLM), use `mcp_client.SeedOpsAPI` and JSON-returning tools:
+
+```bash
+python demo_seedops_http_ops.py /path/to/seedemu/output_dir
+```
+
 ## Features
 
 - Natural language → Network topology
