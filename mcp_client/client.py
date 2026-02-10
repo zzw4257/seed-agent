@@ -1,12 +1,14 @@
-"""MCP Client for connecting to SEED Emulator MCP Server.
+"""MCP clients for connecting to the SEED Emulator MCP Server.
 
-Provides two modes:
-1. DirectClient - Imports server.py directly (fastest, for local use)
-2. StdioClient - Uses MCP stdio protocol (proper MCP, for remote/isolated use)
+Supported modes:
+1. DirectMCPClient: imports `server.py` directly (fastest, local-only)
+2. StreamableHttpMCPClient: connects via MCP Streamable-HTTP + Bearer token (remote-friendly)
 """
 
+import asyncio
 import sys
 import os
+import threading
 from typing import Dict, List, Any, Optional
 from dataclasses import dataclass, field
 
@@ -305,16 +307,202 @@ class DirectMCPClient:
 
 
 # Singleton client instance
-_client: Optional[DirectMCPClient] = None
+_client: Optional[object] = None
 
 
-def get_client() -> DirectMCPClient:
+class StreamableHttpMCPClient:
+    """Streamable-HTTP client for connecting to an MCP server over HTTP.
+
+    This client keeps a persistent MCP session in a background asyncio loop,
+    allowing synchronous `call_tool(...)` usage from the agent code.
+    """
+
+    def __init__(self, *, url: str, token: str):
+        self.url = (url or "").strip()
+        self.token = (token or "").strip()
+        self._connected = False
+        self._tool_info: Dict[str, ToolInfo] = {}
+        self._lock = threading.RLock()
+
+        self._loop_ready = threading.Event()
+        self._loop: Optional[asyncio.AbstractEventLoop] = None
+        self._thread: Optional[threading.Thread] = None
+        self._group = None
+
+    def _run_loop(self) -> None:
+        assert self._loop is not None
+        asyncio.set_event_loop(self._loop)
+        self._loop_ready.set()
+        self._loop.run_forever()
+
+    def _run(self, coro, *, timeout_seconds: float = 30.0):
+        if self._loop is None:
+            raise RuntimeError("HTTP client loop is not running.")
+        fut = asyncio.run_coroutine_threadsafe(coro, self._loop)
+        return fut.result(timeout=timeout_seconds)
+
+    async def _async_connect(self) -> None:
+        from mcp.client.session_group import ClientSessionGroup, StreamableHttpParameters
+
+        if not self.url:
+            raise ValueError("SEED_MCP_URL is required for StreamableHttpMCPClient.")
+        if not self.token:
+            raise ValueError("SEED_MCP_TOKEN is required for StreamableHttpMCPClient.")
+
+        self._group = ClientSessionGroup()
+        await self._group.__aenter__()
+
+        headers = {"Authorization": f"Bearer {self.token}"}
+        params = StreamableHttpParameters(url=self.url, headers=headers)
+        await self._group.connect_to_server(params)
+
+        # Build tool info from aggregated tools.
+        self._tool_info = {}
+        for tool in self._group.tools.values():
+            schema = getattr(tool, "inputSchema", None) or {}
+            props = schema.get("properties", {}) or {}
+            required = schema.get("required", []) or []
+            param_order = list(props.keys())
+            self._tool_info[tool.name] = ToolInfo(
+                name=tool.name,
+                description=(tool.description or tool.name),
+                parameters=props,
+                required_params=list(required),
+                param_order=param_order,
+            )
+
+        self._connected = True
+
+    def connect(self) -> None:
+        """Connect to the Streamable-HTTP MCP server."""
+        with self._lock:
+            if self._connected:
+                return
+            self._loop_ready.clear()
+            self._loop = asyncio.new_event_loop()
+            self._thread = threading.Thread(target=self._run_loop, daemon=True)
+            self._thread.start()
+
+        if not self._loop_ready.wait(timeout=2.0):
+            raise RuntimeError("Failed to start HTTP client event loop thread.")
+
+        # Perform async connect (outside lock).
+        self._run(self._async_connect(), timeout_seconds=30.0)
+
+    async def _async_call_tool(self, tool_name: str, arguments: Dict[str, Any]) -> str:
+        if not self._group:
+            raise RuntimeError("Not connected.")
+
+        res = await self._group.call_tool(tool_name, arguments=arguments)
+
+        # Format result content blocks into a printable string.
+        out: List[str] = []
+        for item in getattr(res, "content", []) or []:
+            t = getattr(item, "type", "")
+            if t == "text":
+                out.append(getattr(item, "text", ""))
+            else:
+                out.append(str(item))
+        return "\n".join([s for s in out if s is not None])
+
+    def call_tool(self, tool_name: str, arguments: Dict[str, Any]) -> str:
+        if not self._connected:
+            raise RuntimeError("Not connected. Call connect() first.")
+        try:
+            return self._run(self._async_call_tool(tool_name, arguments), timeout_seconds=60.0)
+        except Exception as e:
+            return f"Error calling {tool_name}: {str(e)}"
+
+    def get_tools(self) -> List[ToolInfo]:
+        if not self._connected:
+            raise RuntimeError("Not connected. Call connect() first.")
+        return list(self._tool_info.values())
+
+    def get_tool_descriptions(self) -> str:
+        """Get formatted tool descriptions for LLM prompt."""
+        # Reuse the categorizer from DirectMCPClient for consistency.
+        static_tools = []
+        dynamic_tools = []
+        sorted_tools = sorted(self._tool_info.values(), key=lambda x: x.name)
+        for info in sorted_tools:
+            if hasattr(info, "param_order") and info.param_order:
+                args_sig = ", ".join(info.param_order)
+            else:
+                args_sig = ", ".join(info.parameters.keys())
+
+            desc_line = f"- {info.name}({args_sig}): {info.description}"
+            if any(
+                k in info.name
+                for k in [
+                    "create_",
+                    "connect_",
+                    "configure_",
+                    "enable_",
+                    "install_",
+                    "render_",
+                    "compile_",
+                    "build_",
+                    "start_simulation",
+                ]
+            ):
+                static_tools.append(desc_line)
+            else:
+                dynamic_tools.append(desc_line)
+
+        lines = ["## Construction & Setup Tools"]
+        lines.extend(static_tools)
+        lines.append("\n## Operations & Analysis Tools")
+        lines.extend(dynamic_tools)
+        return "\n".join(lines)
+
+    def close(self) -> None:
+        with self._lock:
+            if not self._connected:
+                return
+            loop = self._loop
+            group = self._group
+            thread = self._thread
+
+        if loop and group:
+            try:
+                fut = asyncio.run_coroutine_threadsafe(group.__aexit__(None, None, None), loop)
+                fut.result(timeout=10.0)
+            except Exception:
+                pass
+            try:
+                loop.call_soon_threadsafe(loop.stop)
+            except Exception:
+                pass
+        if thread:
+            try:
+                thread.join(timeout=1.0)
+            except Exception:
+                pass
+
+        with self._lock:
+            self._connected = False
+            self._tool_info = {}
+            self._group = None
+            self._loop = None
+            self._thread = None
+            self._loop_ready.clear()
+
+
+def get_client():
     """Get or create the singleton MCP client."""
     global _client
     if _client is None:
-        _client = DirectMCPClient()
+        mode = (os.environ.get("SEED_MCP_CLIENT_MODE") or "auto").strip().lower()
+        use_http = mode == "http" or (mode == "auto" and bool((os.environ.get("SEED_MCP_URL") or "").strip()))
+        if use_http:
+            url = os.environ.get("SEED_MCP_URL") or ""
+            token = os.environ.get("SEED_MCP_TOKEN") or ""
+            _client = StreamableHttpMCPClient(url=url, token=token)
+        else:
+            server_dir = (os.environ.get("SEED_MCP_SERVER_DIR") or "").strip()
+            _client = DirectMCPClient(server_path=server_dir or None)
         _client.connect()
-    return _client
+    return _client  # type: ignore[return-value]
 
 
 def call_tool(tool_name: str, arguments: Dict[str, Any]) -> str:

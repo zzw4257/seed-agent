@@ -41,13 +41,21 @@ class TestParseToolCall:
         """Test connect_nodes parsing."""
         name, args = parse_tool_call('connect_nodes("h100", "r100")')
         assert name == "connect_nodes"
-        assert args == {"node1": "h100", "node2": "r100"}
+        assert args == {"node1_name": "h100", "node2_name": "r100"}
     
     def test_enable_routing_layers(self):
         """Test enable_routing_layers parsing."""
         name, args = parse_tool_call('enable_routing_layers("Ebgp,Ibgp,Ospf")')
         assert name == "enable_routing_layers"
         assert args == {"layers": "Ebgp,Ibgp,Ospf"}
+
+    def test_dict_literal_args(self):
+        """Test parsing dict/list literals (selectors)."""
+        name, args = parse_tool_call('ops_exec("ws1", {"role": ["Router"]}, "ip route")')
+        assert name == "ops_exec"
+        assert args["workspace_id"] == "ws1"
+        assert args["selector"] == {"role": ["Router"]}
+        assert args["command"] == "ip route"
 
 
 class TestMCPClientIntegration:

@@ -1,5 +1,6 @@
 """Agent nodes for LangGraph state machine."""
 
+import ast
 import os
 import json
 import re
@@ -134,31 +135,35 @@ def parse_tool_call(step: str) -> tuple[str, Dict[str, Any]]:
     # Parse arguments
     args = {}
     if args_str:
-        # Split by comma, but respect quoted strings
-        arg_parts = []
-        current = ""
-        in_quotes = False
-        quote_char = None
-        
-        for char in args_str:
-            if char in ('"', "'") and not in_quotes:
-                in_quotes = True
-                quote_char = char
-                current += char
-            elif char == quote_char and in_quotes:
-                in_quotes = False
-                quote_char = None
-                current += char
-            elif char == ',' and not in_quotes:
-                arg_parts.append(current.strip())
-                current = ""
-            else:
-                current += char
-        
-        if current.strip():
-            arg_parts.append(current.strip())
-        
-        # Parse arguments
+        def _eval_node(node: ast.AST) -> Any:
+            try:
+                return ast.literal_eval(node)
+            except Exception:
+                try:
+                    return ast.unparse(node)
+                except Exception:
+                    return str(node)
+
+        # Parse args using Python AST so dict/list literals work (selectors, params, etc).
+        pos_vals: List[Any] = []
+        kw_vals: Dict[str, Any] = {}
+        try:
+            expr = ast.parse(f"f({args_str})", mode="eval")
+            call = expr.body
+            if not isinstance(call, ast.Call):
+                raise ValueError("Not a call expression")
+            pos_vals = [_eval_node(a) for a in call.args]
+            for kw in call.keywords:
+                if kw.arg is None:
+                    # Unsupported: **kwargs expansion
+                    continue
+                kw_vals[str(kw.arg)] = _eval_node(kw.value)
+        except Exception:
+            # Fallback: treat as a single raw string
+            pos_vals = [args_str]
+
+        args = dict(kw_vals)
+
         from mcp_client import get_client
         client = get_client()
         # Create map of tool_name -> info
@@ -170,34 +175,20 @@ def parse_tool_call(step: str) -> tuple[str, Dict[str, Any]]:
             param_order = info.param_order or list(info.parameters.keys())
             
             for i, name in enumerate(param_order):
-                if i < len(arg_parts):
-                    val = arg_parts[i].strip().strip('"\'')
-                    # Try to convert to int if expected (simplified) or generic guess
-                    try:
-                        val = int(val)
-                    except ValueError:
-                        pass
-                    args[name] = val
+                if i < len(pos_vals) and name not in args:
+                    args[name] = pos_vals[i]
         elif tool_name in TOOL_ARG_MAPPINGS:
             # Fallback to manual map (if client dynamic loading failed for some reason)
             arg_names = TOOL_ARG_MAPPINGS[tool_name]
             for i, name in enumerate(arg_names):
-                if i < len(arg_parts):
-                    val = arg_parts[i].strip().strip('"\'')
-                    try:
-                        val = int(val)
-                    except ValueError:
-                        pass
-                    args[name] = val
+                if i < len(pos_vals) and name not in args:
+                    args[name] = pos_vals[i]
         else:
             # Unknown tool - use positional
-            for i, part in enumerate(arg_parts):
-                val = part.strip().strip('"\'')
-                try:
-                    val = int(val)
-                except ValueError:
-                    pass
-                args[f"arg{i}"] = val
+            for i, val in enumerate(pos_vals):
+                k = f"arg{i}"
+                if k not in args:
+                    args[k] = val
     
     return tool_name, args
 
