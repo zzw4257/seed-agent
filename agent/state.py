@@ -39,6 +39,12 @@ class AgentState(TypedDict):
     
     # User input
     user_request: str
+
+    # Routing (Router node)
+    mode: str  # "BUILD" | "OPS"
+    complexity: str  # "SIMPLE" | "PATTERN" | "SCENARIO" | "QUERY"
+    skill_match: Optional[str]
+    router_reasoning: Optional[str]
     
     # Workflow phase (human-in-the-loop)
     phase: str  # WorkflowPhase value
@@ -66,11 +72,27 @@ class AgentState(TypedDict):
     messages: List[dict]
     iteration_count: int
 
+    # Optional context for planning
+    context: Optional[dict]
+    has_context: bool
+
+    # SeedOps session context (workspace/job tracking)
+    seedops: Optional[dict]
+    seedops_plan: Optional[dict]
+
+    # Final human-facing summary
+    summary: Optional[str]
+    stats: Optional[dict]
+
 
 def create_initial_state(user_request: str) -> AgentState:
     """Create initial agent state from user request."""
     return AgentState(
         user_request=user_request,
+        mode="BUILD",
+        complexity="SCENARIO",
+        skill_match=None,
+        router_reasoning=None,
         phase=WorkflowPhase.ANALYZING.value,
         design=None,
         user_confirmed=False,
@@ -84,5 +106,11 @@ def create_initial_state(user_request: str) -> AgentState:
         verification_result=None,
         is_complete=False,
         messages=[{"role": "user", "content": user_request}],
-        iteration_count=0
+        iteration_count=0,
+        context=None,
+        has_context=False,
+        seedops={},
+        seedops_plan=None,
+        summary=None,
+        stats=None,
     )

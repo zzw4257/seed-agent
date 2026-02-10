@@ -63,7 +63,13 @@ def debugger_node(state: AgentState) -> Dict[str, Any]:
     ]
     
     # Get reasoning
-    fix_plan = get_completion(messages)
+    try:
+        fix_plan = get_completion(messages)
+    except Exception as e:
+        return {
+            "error_message": f"Debugger requires an LLM to propose fixes. ({e})",
+            "is_complete": True,
+        }
     
     # Parse new steps
     new_steps = []

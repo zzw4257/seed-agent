@@ -1,20 +1,12 @@
 """Agent nodes for LangGraph state machine."""
 
 import ast
-import os
 import json
 import re
-from typing import Dict, Any, List, Tuple
+from typing import Any, Dict, List
 from .state import AgentState, ToolCall
 
-# Import LiteLLM provider
-import sys
-sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 from llm import get_completion
-
-
-# Tool parameter mappings for argument parsing
-
 
 
 # Tool parameter mappings for argument parsing
@@ -86,13 +78,38 @@ Example for a 2-AS topology with IX peering:
 
 def planner_node(state: AgentState) -> Dict[str, Any]:
     """Plan the execution steps using LLM."""
+    user_request = state["user_request"]
+    context = state.get("context") or {}
+
+    user_content = user_request
+    if isinstance(context, dict):
+        topo = context.get("topology_summary")
+        recs = context.get("recommendations")
+        parts: List[str] = []
+        if topo:
+            parts.append(f"Existing topology summary:\n{topo}")
+        if recs:
+            parts.append(f"Context recommendations:\n{recs}")
+        if parts:
+            parts.append(f"Request:\n{user_request}")
+            user_content = "\n\n".join(parts)
+
     messages = [
         {"role": "system", "content": get_system_prompt()},
-        {"role": "user", "content": state["user_request"]}
+        {"role": "user", "content": user_content}
     ]
     
     # Use LiteLLM for completion
-    plan = get_completion(messages)
+    try:
+        plan = get_completion(messages)
+    except Exception as e:
+        return {
+            "error_message": f"Planner requires an LLM to generate a multi-step plan. ({e})",
+            "is_complete": True,
+            "plan": None,
+            "plan_steps": [],
+            "current_step_index": 0,
+        }
     
     # Parse plan into steps
     steps = []
@@ -214,7 +231,17 @@ def executor_node(state: AgentState) -> Dict[str, Any]:
         result = client.call_tool(tool_name, args)
         
         # Check for errors in result
-        success = not result.startswith("Error")
+        success = True
+        if isinstance(result, str) and result.startswith("Error"):
+            success = False
+        else:
+            # Some tools (SeedOps) return JSON strings with {"error": "..."}.
+            try:
+                parsed = json.loads(result)
+                if isinstance(parsed, dict) and parsed.get("error"):
+                    success = False
+            except Exception:
+                pass
         
         tool_call = ToolCall(
             tool_name=tool_name,

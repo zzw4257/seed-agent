@@ -5,6 +5,7 @@ and processes user feedback.
 """
 
 import sys
+import os
 from typing import Dict, Any
 
 # Import from parent module
@@ -57,6 +58,20 @@ def confirmation_gate_node(state: dict) -> Dict[str, Any]:
         return {
             "error_message": "No design to confirm",
             "phase": WorkflowPhase.DESIGNING.value
+        }
+
+    # Non-interactive/automation shortcut:
+    # - If the caller already set user_confirmed=True, treat as approved.
+    # - Or enable via env var SEED_AGENT_AUTO_CONFIRM=1/true/yes.
+    auto = str(os.environ.get("SEED_AGENT_AUTO_CONFIRM", "")).strip().lower() in {"1", "true", "yes"}
+    if state.get("user_confirmed") or auto:
+        return {
+            "user_confirmed": True,
+            "confirmation_message": "Auto-approved",
+            "phase": WorkflowPhase.EXECUTING.value,
+            "messages": state["messages"] + [
+                {"role": "user", "content": "Design approved (auto). Proceed with execution."}
+            ],
         }
     
     # Display design to user

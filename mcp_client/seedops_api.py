@@ -87,7 +87,10 @@ class SeedOpsAPI:
 
     # Jobs / playbooks
     def playbook_validate(self, playbook_yaml: str) -> Dict[str, Any]:
-        return self.call_json("playbook_validate", {"playbook_yaml": playbook_yaml})
+        # Unlike most SeedOps tools, playbook_validate can return a structured
+        # `{valid: false, error: ...}` response without it being a transport/tool error.
+        out = self.client.call_tool("playbook_validate", {"playbook_yaml": playbook_yaml})
+        return _parse_json(out)
 
     def playbook_run(self, workspace_id: str, playbook_yaml: str) -> Dict[str, Any]:
         return self.call_json("playbook_run", {"workspace_id": workspace_id, "playbook_yaml": playbook_yaml})
@@ -133,4 +136,3 @@ class SeedOpsAPI:
                     raise SeedOpsError("artifact_read_chunk returned zero bytes without eof=true")
 
         return {"artifact_id": artifact_id, "out_path": str(p), "bytes_written": bytes_written}
-

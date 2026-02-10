@@ -59,14 +59,7 @@ class DirectMCPClient:
         try:
             import server as seed_server
             self._server_module = seed_server
-            
-            # --- REVERT: User requested to restore original Client logic ---
-            # DYNAMIC DISCOVERY (Commented Out)
-            # import asyncio
-            # self._mcp_server = seed_server.mcp
-            # server_tools = asyncio.run(self._mcp_server.list_tools())
-            # [Dynamic logic omitted...]
-            
+
             # ORIGINAL STATIC MAPPING
             static_tools = {
                 # Infrastructure
@@ -235,8 +228,6 @@ class DirectMCPClient:
     def get_tools(self) -> List[ToolInfo]:
         """Get list of available tools."""
         return list(self._tool_info.values())
-    
-        return "\n".join(lines)
 
     def get_tool_descriptions(self) -> str:
         """Get formatted tool descriptions for LLM prompt."""

@@ -22,6 +22,12 @@ console = Console()
 def print_state(state: AgentState) -> None:
     """Pretty print the agent state."""
     console.print("\n[bold cyan]═══ Agent Execution Complete ═══[/bold cyan]\n")
+
+    # Routing (if available)
+    mode = state.get("mode")
+    complexity = state.get("complexity")
+    if mode or complexity:
+        console.print(f"[dim]Mode={mode or 'N/A'}  Complexity={complexity or 'N/A'}[/dim]")
     
     # Plan
     if state.get("plan"):
@@ -44,6 +50,11 @@ def print_state(state: AgentState) -> None:
     if state.get("error_message"):
         console.print(f"\n[bold red]Error:[/bold red] {state['error_message']}")
 
+    # Summary (final user-facing output)
+    if state.get("summary"):
+        console.print()
+        console.print(Panel(Markdown(state["summary"]), title="[bold blue]Summary[/bold blue]"))
+
 
 def main():
     """Main function."""
@@ -58,12 +69,6 @@ def main():
     user_request = " ".join(sys.argv[1:])
     
     console.print(Panel(user_request, title="[bold blue]User Request[/bold blue]"))
-    
-    # Check for API key
-    if not os.getenv("OPENAI_API_KEY"):
-        console.print("[bold red]Error:[/bold red] OPENAI_API_KEY not set")
-        console.print("Set it with: export OPENAI_API_KEY='your-key'")
-        return
     
     console.print("\n[dim]Running agent...[/dim]\n")
     

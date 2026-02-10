@@ -78,6 +78,11 @@ def simple_summarizer_node(state: Dict[str, Any]) -> Dict[str, Any]:
     tool_calls = state.get("tool_calls", [])
     
     if not tool_calls:
+        if state.get("error_message"):
+            return {
+                "summary": f"## Error\n\n{state['error_message']}",
+                "stats": {"total": 0, "success": 0, "failed": 0},
+            }
         return {"summary": "No operations performed."}
     
     success_count = sum(1 for tc in tool_calls if tc.success)
@@ -88,7 +93,10 @@ def simple_summarizer_node(state: Dict[str, Any]) -> Dict[str, Any]:
     for tc in tool_calls:
         status = "✓" if tc.success else "✗"
         lines.append(f"- {status} `{tc.tool_name}`: {tc.result[:80]}")
-    
+
+    if state.get("error_message"):
+        lines.append(f"\n**Error**: {state['error_message']}")
+
     lines.append(f"\n**Total**: {len(tool_calls)} operations ({success_count} success, {fail_count} failed)")
     
     return {

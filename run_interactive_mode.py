@@ -11,22 +11,30 @@ Use Case:
 3. "Now attack it." (Agent uses dynamic tools)
 
 This proves the Agent isn't just running a script, but understanding context.
+
+Notes:
+- The agent supports two modes: BUILD (topology) and OPS/SeedOps (operate running networks)
+- Use `SEED_AGENT_AUTO_CONFIRM=1` to skip the confirmation gate
+- If LLM credentials are not configured, prefer direct tool calls like `workspace_list()`
 """
 
+import atexit
 import sys
 import os
 import readline # For better input handling
 from rich.console import Console
 from rich.panel import Panel
 from rich.markdown import Markdown
+from rich.table import Table
 
 # Add agent path
-sys.path.insert(0, "/home/parallels/seed-agent")
+sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 
 # Import Agent components
-from agent.state import create_initial_state, AgentState, WorkflowPhase
+from agent.state import create_initial_state, AgentState
 from agent.graph import create_agent_graph
 from mcp_client.client import get_client
+from mcp_client.seedops_api import SeedOpsAPI, SeedOpsError
 
 console = Console()
 
@@ -39,8 +47,57 @@ def print_welcome():
         border_style="cyan"
     ))
 
+def _print_help() -> None:
+    console.print(Panel.fit(
+        "\n".join(
+            [
+                "Commands:",
+                "  :help            Show this help",
+                "  :quit            Exit",
+                "  :tools [filter]  List MCP tools (optional substring filter)",
+                "  :seedops ws      List SeedOps workspaces (requires server SeedOps tools)",
+                "  :auto on|off     Toggle auto-confirm (default from SEED_AGENT_AUTO_CONFIRM)",
+                "",
+                "Tips:",
+                "  - You can input an explicit tool call directly, e.g. `workspace_list()`.",
+                "  - For non-interactive runs, set `SEED_AGENT_AUTO_CONFIRM=1`.",
+            ]
+        ),
+        title="Help",
+        border_style="cyan",
+    ))
+
+def _print_tools(client, filt: str = "") -> None:
+    tools = client.get_tools()
+    names = sorted([t.name for t in tools])
+    if filt:
+        names = [n for n in names if filt in n]
+    table = Table(title=f"MCP Tools ({len(names)})", show_header=False)
+    table.add_column("name", style="cyan")
+    for n in names[:400]:
+        table.add_row(n)
+    if len(names) > 400:
+        table.add_row(f"... ({len(names) - 400} more)")
+    console.print(table)
+
+def _print_seedops_workspaces() -> None:
+    api = SeedOpsAPI()
+    res = api.workspace_list()
+    rows = res.get("workspaces", []) or []
+    table = Table(title=f"SeedOps Workspaces ({len(rows)})", show_header=True)
+    table.add_column("name", style="cyan")
+    table.add_column("workspace_id", style="white")
+    table.add_column("attach_type", style="white")
+    for w in rows:
+        if not isinstance(w, dict):
+            continue
+        table.add_row(str(w.get("name")), str(w.get("workspace_id")), str(w.get("attach_type")))
+    console.print(table)
+
 def main():
     print_welcome()
+
+    auto_confirm = str(os.environ.get("SEED_AGENT_AUTO_CONFIRM", "")).strip().lower() in {"1", "true", "yes"}
     
     # Initialize connection once
     try:
@@ -50,14 +107,23 @@ def main():
         console.print(f"[bold red]Failed to connect to MCP Server:[/bold red] {e}")
         return
 
+    def _cleanup():
+        try:
+            if hasattr(client, "close"):
+                client.close()
+        except Exception:
+            pass
+
+    atexit.register(_cleanup)
+
+    if not (os.getenv("OPENAI_API_KEY") or os.getenv("MIMO_API_KEY")):
+        console.print("[yellow]Warning: No LLM API key found. Natural-language planning may fail; prefer direct tool calls.[/yellow]")
+
     # Initialize Graph
     graph = create_agent_graph()
     app = graph.compile()
     
     # Initialize State
-    # We start with a dummy request to set up structures, or handle it in loop
-    conversation_history = []
-    
     # Current internal state of the agent
     current_state = None
     
@@ -67,9 +133,45 @@ def main():
         try:
             user_input = console.input(f"\n[bold green]User (Step {step_count}) > [/bold green]")
             
-            if user_input.lower() in ('quit', 'exit', 'q'):
+            if user_input.strip().lower() in ('quit', 'exit', 'q', ':quit'):
                 console.print("[yellow]Goodbye![/yellow]")
                 break
+
+            if user_input.strip().lower() in (':help', 'help'):
+                _print_help()
+                continue
+
+            if user_input.strip().lower().startswith(":tools"):
+                parts = user_input.strip().split(maxsplit=1)
+                filt = parts[1].strip() if len(parts) > 1 else ""
+                _print_tools(client, filt=filt)
+                continue
+
+            if user_input.strip().lower().startswith(":auto"):
+                parts = user_input.strip().split(maxsplit=1)
+                if len(parts) == 1:
+                    console.print(f"[dim]Auto-confirm is {'ON' if auto_confirm else 'OFF'}[/dim]")
+                    continue
+                val = parts[1].strip().lower()
+                if val in {"1", "true", "yes", "on"}:
+                    auto_confirm = True
+                    console.print("[green]Auto-confirm enabled.[/green]")
+                    continue
+                if val in {"0", "false", "no", "off"}:
+                    auto_confirm = False
+                    console.print("[yellow]Auto-confirm disabled.[/yellow]")
+                    continue
+                console.print("[red]Usage: :auto on|off[/red]")
+                continue
+
+            if user_input.strip().lower() in (":seedops ws", ":seedops workspace", ":seedops workspaces"):
+                try:
+                    _print_seedops_workspaces()
+                except SeedOpsError as e:
+                    console.print(f"[red]SeedOps error: {e}[/red]")
+                except Exception as e:
+                    console.print(f"[red]SeedOps call failed: {e}[/red]")
+                continue
                 
             if not user_input.strip():
                 continue
@@ -80,9 +182,7 @@ def main():
             if current_state is None:
                 # First turn: Create initial state
                 current_state = create_initial_state(user_input)
-                # Auto-confirm for smoother demo flow, or we can use the confirm gate?
-                # Let's use auto-confirm for "Teacher Mode" speed, assumes "Do what I say"
-                current_state["user_confirmed"] = True
+                current_state["user_confirmed"] = bool(auto_confirm)
                 
                 # If we want to skip design phase for faster ops?
                 # The graph entry point is "designer". 
@@ -106,6 +206,7 @@ def main():
                                                  # For V2 simple mode: Let's clear recent tool calls but maybe keep summary?
                                                  # Let's CLEAR tool calls for the new task to force fresh planning.
                 current_state["verification_result"] = None
+                current_state["user_confirmed"] = bool(auto_confirm)
                 
                 # We typically re-enter at "designer" or "planner"
                 # If we re-invoke the graph, it starts at entry point.
@@ -121,6 +222,12 @@ def main():
             
             # DISPLAY RESULTS
             console.print("\n[bold blue]🤖 Agent Response:[/bold blue]")
+
+            # Show routing decision (BUILD vs OPS)
+            mode = final_state.get("mode")
+            complexity = final_state.get("complexity")
+            if mode or complexity:
+                console.print(f"[dim]Mode={mode or 'N/A'}  Complexity={complexity or 'N/A'}[/dim]")
             
             # Show tool executions
             if final_state.get("tool_calls"):
@@ -137,6 +244,10 @@ def main():
                  console.print(f"\n[red]Error: {final_state['error_message']}[/red]")
             else:
                  console.print("\n[yellow]Task completed (No explicit output).[/yellow]")
+
+            if final_state.get("summary"):
+                console.print()
+                console.print(Panel(Markdown(final_state["summary"]), title="Summary", border_style="blue"))
                  
         except KeyboardInterrupt:
             console.print("\n[yellow]Interrupted.[/yellow]")

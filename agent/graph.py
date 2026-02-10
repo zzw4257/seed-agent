@@ -1,128 +1,179 @@
 """LangGraph state machine for SEED Agent.
 
-Phase 12: Human-in-the-Loop Workflow
-=====================================
-The agent now follows a deliberate workflow:
+This graph supports two modes:
+- BUILD: create/compile/start a topology (SeedEmu construction tools)
+- OPS: operate an already-running network (SeedOps workspaces/inventory/batch ops)
 
-1. Designer: Analyze request and create design document
-2. ConfirmationGate: Wait for user approval
-3. Planner: Generate detailed execution steps
-4. Executor: Execute tool calls
-5. Verifier: Check results
+Routing strategy:
+- Router classifies the request into (mode, complexity, skill_match)
+- BUILD:
+  - SIMPLE/QUERY  -> direct_executor -> executor -> verifier -> summarizer
+  - PATTERN       -> skill_executor  -> executor -> verifier -> summarizer
+  - SCENARIO      -> designer -> confirmation_gate -> researcher -> planner -> executor -> verifier -> summarizer
+- OPS:
+  - seedops_designer -> confirmation_gate -> seedops_planner -> seedops_executor -> summarizer
 """
 
 from langgraph.graph import StateGraph, END
+
 from .state import AgentState, WorkflowPhase, create_initial_state
-from .nodes import planner_node, executor_node, verifier_node
-from .nodes.designer import designer_node
-from .nodes.confirmation import confirmation_gate_node, should_proceed_after_confirmation
-from .nodes.debugger import debugger_node
+from .nodes import (
+    router_node,
+    route_by_complexity,
+    direct_executor_node,
+    skill_executor_node,
+    designer_node,
+    seedops_designer_node,
+    confirmation_gate_node,
+    researcher_node,
+    planner_node,
+    seedops_planner_node,
+    executor_node,
+    seedops_executor_node,
+    verifier_node,
+    debugger_node,
+    simple_summarizer_node,
+)
 
 
 def create_agent_graph() -> StateGraph:
-    """Create the LangGraph agent graph with human-in-the-loop workflow.
-    
-    Graph structure:
-    
-        [START]
-           |
-           v
-        [designer] --> [confirmation_gate]
-                             |
-              +--------------+---------------+
-              |              |               |
-              v              v               v
-         [designer]     [planner]         [END]
-         (rejected)     (approved)      (cancelled)
-                            |
-                            v
-                       [executor] <--> [verifier]
-                            |              |
-                            v              v
-                         [END] <----------+
-    """
-    # Create graph with AgentState
+    """Create the LangGraph agent graph (BUILD + OPS)."""
     graph = StateGraph(AgentState)
-    
-    # Add nodes
+
+    # --- Nodes ---
+    graph.add_node("router", router_node)
+    graph.add_node("direct_executor", direct_executor_node)
+    graph.add_node("skill_executor", skill_executor_node)
+
     graph.add_node("designer", designer_node)
+    graph.add_node("seedops_designer", seedops_designer_node)
     graph.add_node("confirmation_gate", confirmation_gate_node)
+
+    graph.add_node("researcher", researcher_node)
     graph.add_node("planner", planner_node)
     graph.add_node("executor", executor_node)
     graph.add_node("verifier", verifier_node)
     graph.add_node("debugger", debugger_node)
-    
-    # Set entry point - start with design
-    graph.set_entry_point("designer")
-    
-    # Designer -> ConfirmationGate
-    graph.add_edge("designer", "confirmation_gate")
-    
-    # ConfirmationGate -> conditional routing
+
+    graph.add_node("seedops_planner", seedops_planner_node)
+    graph.add_node("seedops_executor", seedops_executor_node)
+
+    graph.add_node("summarizer", simple_summarizer_node)
+
+    # --- Entry point ---
+    graph.set_entry_point("router")
+
+    # Router -> next path
     graph.add_conditional_edges(
-        "confirmation_gate",
-        should_proceed_after_confirmation,
+        "router",
+        route_by_complexity,
         {
-            "designer": "designer",   # Rejected, redesign
-            "planner": "planner",     # Approved, proceed
-            "end": END                # Cancelled
-        }
+            "direct_executor": "direct_executor",
+            "skill_executor": "skill_executor",
+            "designer": "designer",
+            "seedops_designer": "seedops_designer",
+        },
     )
-    
-    # Planner -> Executor
-    graph.add_edge("planner", "executor")
-    
-    # Executor -> conditional routing
-    def executor_routing(state: AgentState) -> str:
+
+    # Direct/Skill -> Executor (or early terminate on errors)
+    def after_short_executor(state: AgentState) -> str:
+        if state.get("is_complete") or state.get("error_message"):
+            return "summarizer"
+        if not (state.get("plan_steps") or []):
+            return "summarizer"
+        return "executor"
+
+    graph.add_conditional_edges(
+        "direct_executor",
+        after_short_executor,
+        {"executor": "executor", "summarizer": "summarizer"},
+    )
+    graph.add_conditional_edges(
+        "skill_executor",
+        after_short_executor,
+        {"executor": "executor", "summarizer": "summarizer"},
+    )
+
+    # Designers -> Confirmation gate
+    graph.add_edge("designer", "confirmation_gate")
+    graph.add_edge("seedops_designer", "confirmation_gate")
+
+    # Confirmation gate -> conditional (approved/rejected/cancel)
+    def after_confirmation(state: AgentState) -> str:
         if state.get("is_complete"):
             return "end"
-        elif state.get("error_message"):
-            return "debugger"     # Route error to debugger!
-        elif state["current_step_index"] >= len(state["plan_steps"]):
+        if state.get("user_confirmed"):
+            return "seedops_planner" if str(state.get("mode", "BUILD")).upper() == "OPS" else "researcher"
+        # Rejected (redesign)
+        return "seedops_designer" if str(state.get("mode", "BUILD")).upper() == "OPS" else "designer"
+
+    graph.add_conditional_edges(
+        "confirmation_gate",
+        after_confirmation,
+        {
+            "designer": "designer",
+            "seedops_designer": "seedops_designer",
+            "researcher": "researcher",
+            "seedops_planner": "seedops_planner",
+            "end": END,
+        },
+    )
+
+    # Research -> Planner (BUILD)
+    graph.add_edge("researcher", "planner")
+    graph.add_conditional_edges(
+        "planner",
+        after_short_executor,
+        {"executor": "executor", "summarizer": "summarizer"},
+    )
+
+    # SeedOps path
+    graph.add_edge("seedops_planner", "seedops_executor")
+    graph.add_edge("seedops_executor", "summarizer")
+
+    # Executor -> conditional routing (BUILD)
+    def executor_routing(state: AgentState) -> str:
+        if state.get("error_message"):
+            return "debugger"
+        if state.get("current_step_index", 0) >= len(state.get("plan_steps", []) or []):
             return "verifier"
-        else:
-            return "executor"
-    
+        return "executor"
+
     graph.add_conditional_edges(
         "executor",
         executor_routing,
         {
             "executor": "executor",
             "verifier": "verifier",
-            "debugger": "debugger", # New edge
-            "end": END
-        }
+            "debugger": "debugger",
+        },
     )
-    
-    # Debugger -> Executor (try again with new plan)
-    # Or End if failed to fix
+
+    # Debugger -> retry or give up
     def debugger_routing(state: AgentState) -> str:
         if state.get("is_complete") and state.get("error_message"):
-            # Debugger gave up
-            return "end" 
-        else:
-            # Debugger fixed the plan, go back to executing
-            return "executor"
-            
+            return "summarizer"
+        return "executor"
+
     graph.add_conditional_edges(
         "debugger",
         debugger_routing,
         {
             "executor": "executor",
-            "end": END
-        }
+            "summarizer": "summarizer",
+        },
     )
-    
-    # Verifier -> END or back to executor
+
+    # Verifier -> summarizer or back to executor
     graph.add_conditional_edges(
         "verifier",
-        lambda s: "end" if s["is_complete"] else "executor",
-        {
-            "end": END,
-            "executor": "executor"
-        }
+        lambda s: "summarizer" if s.get("is_complete") else "executor",
+        {"summarizer": "summarizer", "executor": "executor"},
     )
-    
+
+    # Summarizer -> END
+    graph.add_edge("summarizer", END)
+
     return graph
 
 
