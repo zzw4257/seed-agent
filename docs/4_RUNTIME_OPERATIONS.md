@@ -101,7 +101,14 @@ python seedops_cli.py playbook run --workspace-name lab1 --file ./playbook.yaml 
 
 ### 2.5 SeedAgent MCP (Codex-facing high-level server)
 
-Start SeedOps first, then run SeedAgent MCP:
+Recommended one-command startup:
+
+```bash
+cd seed-agent
+./scripts/seed-codex up
+```
+
+Equivalent manual startup (debug mode):
 
 ```bash
 # In seed-email-service/mcp-server
@@ -133,6 +140,14 @@ export CODEX_HOME=./.codex-seed-agent
 python scripts/render_codex_seed_config.py --write-codex-home --codex-home "$CODEX_HOME"
 # generated config uses profile = "seed_codex_ops"
 # forbidden for this repo workflow: ~/.codex/config.toml
+```
+
+Unified lifecycle commands:
+
+```bash
+./scripts/seed-codex status
+./scripts/seed-codex ui
+./scripts/seed-codex down
 ```
 
 ## 3. Verification Workflow

@@ -63,15 +63,27 @@ At minimum, prepare:
 ### 3) Bring up SeedOps + SeedAgent (one command)
 
 ```bash
-bash scripts/seed_bootstrap_local.sh
+./scripts/seed-codex up
 ```
 
-The bootstrap script:
+The unified launcher:
 
 - starts `seed-email-service/mcp-server/serve_http.py`
 - starts `serve_seedagent_http.py`
 - generates project-scoped Codex config under `CODEX_HOME` (default `./.codex-seed-agent`)
 - explicitly forbids global `~/.codex/config.toml`
+
+### 4) Launch Codex UI (same command family)
+
+```bash
+./scripts/seed-codex ui
+```
+
+Useful subcommands:
+
+- `./scripts/seed-codex status`
+- `./scripts/seed-codex logs seedagent`
+- `./scripts/seed-codex down`
 
 ---
 
@@ -142,6 +154,12 @@ This repository ships a dedicated Codex profile (`seed_codex_ops`) with:
 - read-only-first behavioral guidance for OPS requests
 - concise Chinese operator-style output defaults
 
+Unified entrypoint (`scripts/seed-codex`) supports:
+
+- `up`: start SeedOps + SeedAgent + render project config
+- `ui`: run `codex --profile seed_codex_ops` with project-scoped `CODEX_HOME`
+- `status` / `logs` / `down`: daily ops lifecycle
+
 Compatibility window (one milestone):
 
 - Canonical tools: `seed_agent_*`
@@ -159,6 +177,7 @@ Related files:
 - `configs/codex.seed.example.toml`
 - `configs/codex.seed.generated.toml`
 - `scripts/render_codex_seed_config.py`
+- `scripts/seed-codex`
 - `scripts/seed_bootstrap_local.sh`
 
 ---

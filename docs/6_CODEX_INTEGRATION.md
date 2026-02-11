@@ -152,6 +152,15 @@ Not recommended:
 
 ## 4) Codex config wiring (copy/paste)
 
+Unified entrypoint:
+
+```bash
+./scripts/seed-codex up
+./scripts/seed-codex ui
+```
+
+This starts both MCP servers, renders config, and launches Codex with the project profile.
+
 This project uses a dedicated Codex home:
 
 ```bash
@@ -199,7 +208,7 @@ tool_timeout_sec = 300
 
 Notes:
 - `bearer_token_env_var` keeps secrets out of config.
-- current default profile uses `seedagent` as primary and `seedops` as optional debug surface.
+- current default profile uses canonical `seed_agent_*` as primary and `seedops` as optional debug surface.
 
 ---
 
@@ -264,6 +273,7 @@ Codex’s shell MCP uses “sandbox + escalation” for safe execution. For Seed
 4) Codex config and bootstrap helpers:
    - `configs/codex.seed.example.toml`
    - `scripts/render_codex_seed_config.py`
+   - `scripts/seed-codex`
    - `scripts/seed_bootstrap_local.sh`
 
 ---

@@ -1,0 +1,402 @@
+#!/usr/bin/env bash
+set -euo pipefail
+
+SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+SEED_AGENT_DIR="$(cd "${SCRIPT_DIR}/.." && pwd)"
+SEED_EMAIL_DIR="${SEED_EMAIL_DIR:-$(cd "${SEED_AGENT_DIR}/../seed-email-service" && pwd)}"
+SEEDOPS_DIR="${SEED_EMAIL_DIR}/mcp-server"
+
+LOG_DIR="${SEED_BOOTSTRAP_LOG_DIR:-${SEED_AGENT_DIR}/.run_logs}"
+SEEDOPS_PID_FILE="${LOG_DIR}/seedops.pid"
+SEEDAGENT_PID_FILE="${LOG_DIR}/seedagent.pid"
+SEEDOPS_LOG_FILE="${LOG_DIR}/seedops.log"
+SEEDAGENT_LOG_FILE="${LOG_DIR}/seedagent.log"
+
+SEED_MCP_HOST="${SEED_MCP_HOST:-127.0.0.1}"
+SEED_MCP_PORT="${SEED_MCP_PORT:-8000}"
+SEED_MCP_PATH="${SEED_MCP_PATH:-/mcp}"
+SEED_AGENT_MCP_HOST="${SEED_AGENT_MCP_HOST:-127.0.0.1}"
+SEED_AGENT_MCP_PORT="${SEED_AGENT_MCP_PORT:-8100}"
+SEED_AGENT_MCP_PATH="${SEED_AGENT_MCP_PATH:-/mcp}"
+SEED_AGENT_MCP_PUBLIC_URL="${SEED_AGENT_MCP_PUBLIC_URL:-http://${SEED_AGENT_MCP_HOST}:${SEED_AGENT_MCP_PORT}}"
+
+if [[ "${SEED_MCP_PATH}" != /* ]]; then
+  SEED_MCP_PATH="/${SEED_MCP_PATH}"
+fi
+if [[ "${SEED_AGENT_MCP_PATH}" != /* ]]; then
+  SEED_AGENT_MCP_PATH="/${SEED_AGENT_MCP_PATH}"
+fi
+
+SEED_MCP_URL="${SEED_MCP_URL:-http://${SEED_MCP_HOST}:${SEED_MCP_PORT}${SEED_MCP_PATH}}"
+SEED_AGENT_MCP_URL="http://${SEED_AGENT_MCP_HOST}:${SEED_AGENT_MCP_PORT}${SEED_AGENT_MCP_PATH}"
+
+
+usage() {
+  cat <<EOF
+Usage: scripts/seed-codex <command> [args]
+
+Commands:
+  up                 Start SeedOps + SeedAgent MCP servers and render project config
+  down               Stop SeedAgent + SeedOps MCP servers
+  restart            Restart both MCP servers
+  status             Show service status, endpoints, and config location
+  logs [target]      Show recent logs (target: seedops|seedagent|all)
+  ui [codex args]    Ensure services are up, then launch Codex TUI with seed profile
+  help               Show this help
+
+Environment:
+  SEED_MCP_TOKEN            Required for up/ui (SeedOps MCP token)
+  SEED_AGENT_MCP_TOKEN      Required for up/ui (SeedAgent MCP token)
+  CODEX_HOME                Optional. Default: ./.codex-seed-agent (repo-scoped)
+  SEED_EMAIL_DIR            Optional. Default: ../seed-email-service
+  SEED_BOOTSTRAP_LOG_DIR    Optional. Default: ./.run_logs
+
+Safety:
+  Global ~/.codex is forbidden for this project.
+EOF
+}
+
+
+canonical_path() {
+  python - "$1" <<'PY'
+import os
+import sys
+print(os.path.abspath(sys.argv[1]))
+PY
+}
+
+
+resolve_codex_home() {
+  local input="$1"
+  local raw
+  if [[ "$input" == /* ]]; then
+    raw="$input"
+  else
+    raw="${SEED_AGENT_DIR}/${input}"
+  fi
+  canonical_path "$raw"
+}
+
+
+CODEX_HOME_INPUT="${CODEX_HOME:-.codex-seed-agent}"
+CODEX_HOME_RESOLVED="$(resolve_codex_home "$CODEX_HOME_INPUT")"
+GLOBAL_CODEX_HOME="$(canonical_path "${HOME}/.codex")"
+if [[ "${CODEX_HOME_RESOLVED}" == "${GLOBAL_CODEX_HOME}" ]]; then
+  echo "[seed-codex] ERROR: CODEX_HOME must be project-scoped, not ~/.codex" >&2
+  exit 1
+fi
+CODEX_CONFIG="${CODEX_HOME_RESOLVED}/config.toml"
+
+
+require_cmd() {
+  local cmd="$1"
+  if ! command -v "$cmd" >/dev/null 2>&1; then
+    echo "[seed-codex] ERROR: missing command: ${cmd}" >&2
+    exit 1
+  fi
+}
+
+
+require_tokens() {
+  : "${SEED_MCP_TOKEN:?SEED_MCP_TOKEN is required}"
+  : "${SEED_AGENT_MCP_TOKEN:?SEED_AGENT_MCP_TOKEN is required}"
+}
+
+
+read_pid() {
+  local pid_file="$1"
+  if [[ ! -f "$pid_file" ]]; then
+    return 1
+  fi
+  local pid
+  pid="$(tr -d '[:space:]' < "$pid_file")"
+  if [[ -z "$pid" ]]; then
+    return 1
+  fi
+  printf '%s\n' "$pid"
+}
+
+
+is_pid_running() {
+  local pid="$1"
+  kill -0 "$pid" 2>/dev/null
+}
+
+
+http_code() {
+  local url="$1"
+  if command -v curl >/dev/null 2>&1; then
+    curl -s -o /dev/null -m 1 -w "%{http_code}" "$url" || true
+    return
+  fi
+  python - "$url" <<'PY'
+import sys
+from urllib import request
+from urllib.error import HTTPError, URLError
+
+url = sys.argv[1]
+try:
+    r = request.urlopen(url, timeout=1)
+    print(getattr(r, "status", 200))
+except HTTPError as e:
+    print(e.code)
+except URLError:
+    print("000")
+except Exception:
+    print("000")
+PY
+}
+
+
+wait_http() {
+  local label="$1"
+  local url="$2"
+  local timeout_sec="${3:-20}"
+  local end_ts
+  end_ts="$((SECONDS + timeout_sec))"
+  while (( SECONDS < end_ts )); do
+    local code
+    code="$(http_code "$url")"
+    if [[ "$code" != "000" && -n "$code" ]]; then
+      echo "[seed-codex] ${label} ready (${url}, code=${code})"
+      return 0
+    fi
+    sleep 0.5
+  done
+  echo "[seed-codex] ERROR: ${label} did not become ready: ${url}" >&2
+  return 1
+}
+
+
+start_seedops() {
+  mkdir -p "$LOG_DIR"
+  local pid
+  if pid="$(read_pid "$SEEDOPS_PID_FILE" 2>/dev/null)" && is_pid_running "$pid"; then
+    echo "[seed-codex] SeedOps already running (pid=${pid})"
+    return 0
+  fi
+
+  rm -f "$SEEDOPS_PID_FILE"
+  echo "[seed-codex] Starting SeedOps MCP at ${SEED_MCP_URL}"
+  (
+    cd "$SEEDOPS_DIR"
+    FASTMCP_HOST="$SEED_MCP_HOST" \
+    FASTMCP_PORT="$SEED_MCP_PORT" \
+    FASTMCP_STREAMABLE_HTTP_PATH="$SEED_MCP_PATH" \
+    SEED_MCP_TOKEN="$SEED_MCP_TOKEN" \
+    SEED_MCP_PUBLIC_URL="http://${SEED_MCP_HOST}:${SEED_MCP_PORT}" \
+    python serve_http.py >>"$SEEDOPS_LOG_FILE" 2>&1 &
+    echo $! >"$SEEDOPS_PID_FILE"
+  )
+
+  wait_http "SeedOps MCP" "$SEED_MCP_URL" 25 || {
+    tail -n 60 "$SEEDOPS_LOG_FILE" || true
+    return 1
+  }
+}
+
+
+start_seedagent() {
+  mkdir -p "$LOG_DIR"
+  local pid
+  if pid="$(read_pid "$SEEDAGENT_PID_FILE" 2>/dev/null)" && is_pid_running "$pid"; then
+    echo "[seed-codex] SeedAgent already running (pid=${pid})"
+    return 0
+  fi
+
+  rm -f "$SEEDAGENT_PID_FILE"
+  echo "[seed-codex] Starting SeedAgent MCP at ${SEED_AGENT_MCP_URL}"
+  (
+    cd "$SEED_AGENT_DIR"
+    SEED_AGENT_MCP_TOKEN="$SEED_AGENT_MCP_TOKEN" \
+    SEED_AGENT_MCP_HOST="$SEED_AGENT_MCP_HOST" \
+    SEED_AGENT_MCP_PORT="$SEED_AGENT_MCP_PORT" \
+    SEED_AGENT_MCP_PATH="$SEED_AGENT_MCP_PATH" \
+    SEED_AGENT_MCP_PUBLIC_URL="$SEED_AGENT_MCP_PUBLIC_URL" \
+    SEED_MCP_CLIENT_MODE="http" \
+    SEED_MCP_URL="$SEED_MCP_URL" \
+    SEED_MCP_TOKEN="$SEED_MCP_TOKEN" \
+    python serve_seedagent_http.py >>"$SEEDAGENT_LOG_FILE" 2>&1 &
+    echo $! >"$SEEDAGENT_PID_FILE"
+  )
+
+  wait_http "SeedAgent MCP" "$SEED_AGENT_MCP_URL" 25 || {
+    tail -n 80 "$SEEDAGENT_LOG_FILE" || true
+    return 1
+  }
+}
+
+
+render_codex_config() {
+  mkdir -p "$CODEX_HOME_RESOLVED"
+  python "${SEED_AGENT_DIR}/scripts/render_codex_seed_config.py" \
+    --seedagent-url "$SEED_AGENT_MCP_URL" \
+    --seedops-url "$SEED_MCP_URL" \
+    --write-codex-home \
+    --codex-home "$CODEX_HOME_RESOLVED" >/dev/null
+  echo "[seed-codex] Wrote ${CODEX_CONFIG}"
+}
+
+
+stop_service() {
+  local name="$1"
+  local pid_file="$2"
+  local pid
+
+  if ! pid="$(read_pid "$pid_file" 2>/dev/null)"; then
+    echo "[seed-codex] ${name} is not running"
+    return 0
+  fi
+  if ! is_pid_running "$pid"; then
+    rm -f "$pid_file"
+    echo "[seed-codex] ${name} had stale pid file (cleaned)"
+    return 0
+  fi
+
+  echo "[seed-codex] Stopping ${name} (pid=${pid})"
+  kill "$pid" 2>/dev/null || true
+  for _ in {1..20}; do
+    if ! is_pid_running "$pid"; then
+      break
+    fi
+    sleep 0.25
+  done
+  if is_pid_running "$pid"; then
+    echo "[seed-codex] Force-killing ${name} (pid=${pid})"
+    kill -9 "$pid" 2>/dev/null || true
+  fi
+  rm -f "$pid_file"
+}
+
+
+print_service_status() {
+  local name="$1"
+  local pid_file="$2"
+  local log_file="$3"
+  local url="$4"
+  local pid="-"
+  local pid_candidate=""
+  local state="stopped"
+  local code="000"
+
+  if pid_candidate="$(read_pid "$pid_file" 2>/dev/null)"; then
+    pid="$pid_candidate"
+    if is_pid_running "$pid"; then
+      state="running"
+    else
+      state="stale-pid"
+    fi
+  fi
+  code="$(http_code "$url")"
+  echo "- ${name}: ${state} pid=${pid} endpoint=${url} http=${code}"
+  echo "  log: ${log_file}"
+}
+
+
+cmd_up() {
+  require_cmd python
+  require_tokens
+  start_seedops
+  start_seedagent
+  render_codex_config
+
+  echo
+  echo "[seed-codex] Ready"
+  echo "  export CODEX_HOME='${CODEX_HOME_RESOLVED}'"
+  echo "  codex --profile seed_codex_ops"
+  echo "  scripts/seed-codex ui"
+}
+
+
+cmd_down() {
+  stop_service "SeedAgent MCP" "$SEEDAGENT_PID_FILE"
+  stop_service "SeedOps MCP" "$SEEDOPS_PID_FILE"
+}
+
+
+cmd_status() {
+  echo "[seed-codex] Project root: ${SEED_AGENT_DIR}"
+  echo "[seed-codex] SeedOps dir:   ${SEEDOPS_DIR}"
+  echo "[seed-codex] CODEX_HOME:    ${CODEX_HOME_RESOLVED}"
+  echo "[seed-codex] Config:        ${CODEX_CONFIG}"
+  if [[ -f "$CODEX_CONFIG" ]]; then
+    echo "[seed-codex] Config file:   present"
+  else
+    echo "[seed-codex] Config file:   missing"
+  fi
+  echo
+  print_service_status "SeedOps MCP" "$SEEDOPS_PID_FILE" "$SEEDOPS_LOG_FILE" "$SEED_MCP_URL"
+  print_service_status "SeedAgent MCP" "$SEEDAGENT_PID_FILE" "$SEEDAGENT_LOG_FILE" "$SEED_AGENT_MCP_URL"
+}
+
+
+cmd_logs() {
+  local target="${1:-all}"
+  case "$target" in
+    seedops)
+      tail -n 120 "$SEEDOPS_LOG_FILE"
+      ;;
+    seedagent)
+      tail -n 120 "$SEEDAGENT_LOG_FILE"
+      ;;
+    all)
+      tail -n 120 "$SEEDOPS_LOG_FILE" || true
+      echo
+      tail -n 120 "$SEEDAGENT_LOG_FILE" || true
+      ;;
+    *)
+      echo "[seed-codex] ERROR: logs target must be seedops|seedagent|all" >&2
+      return 1
+      ;;
+  esac
+}
+
+
+cmd_ui() {
+  require_cmd codex
+  cmd_up
+  echo "[seed-codex] Launching Codex UI (profile=seed_codex_ops)"
+  cd "$SEED_AGENT_DIR"
+  CODEX_HOME="$CODEX_HOME_RESOLVED" exec codex --profile seed_codex_ops "$@"
+}
+
+
+main() {
+  local cmd="${1:-help}"
+  if [[ "$#" -gt 0 ]]; then
+    shift
+  fi
+
+  case "$cmd" in
+    up)
+      cmd_up
+      ;;
+    down)
+      cmd_down
+      ;;
+    restart)
+      cmd_down
+      cmd_up
+      ;;
+    status)
+      cmd_status
+      ;;
+    logs)
+      cmd_logs "$@"
+      ;;
+    ui)
+      cmd_ui "$@"
+      ;;
+    help|-h|--help)
+      usage
+      ;;
+    *)
+      echo "[seed-codex] ERROR: unknown command: ${cmd}" >&2
+      usage
+      return 1
+      ;;
+  esac
+}
+
+
+main "$@"
