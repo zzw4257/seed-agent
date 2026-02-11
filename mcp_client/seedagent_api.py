@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+import warnings
 from dataclasses import dataclass
 from typing import Any, Dict
 
@@ -39,10 +40,10 @@ class SeedAgentAPI:
             raise SeedAgentApiError(f"Invalid SeedAgent status: {status}")
         return data
 
-    def seedagent_policy_check(self, command: str, policy_profile: str = "read_only") -> Dict[str, Any]:
-        return self.call_json("seedagent_policy_check", {"command": command, "policy_profile": policy_profile})
+    def seed_agent_policy_check(self, command: str, policy_profile: str = "read_only") -> Dict[str, Any]:
+        return self.call_json("seed_agent_policy_check", {"command": command, "policy_profile": policy_profile})
 
-    def seedagent_compile_playbook(
+    def seed_agent_plan(
         self,
         request: str,
         workspace_name: str = "lab1",
@@ -57,9 +58,9 @@ class SeedAgentAPI:
             "attach_name_regex": attach_name_regex,
             "policy_profile": policy_profile,
         }
-        return self.call_json("seedagent_compile_playbook", args)
+        return self.call_json("seed_agent_plan", args)
 
-    def seedagent_ops(
+    def seed_agent_run(
         self,
         request: str,
         workspace_name: str = "lab1",
@@ -80,9 +81,9 @@ class SeedAgentAPI:
             "download_artifacts": bool(download_artifacts),
             "artifacts_dir": artifacts_dir,
         }
-        return self.call_json("seedagent_ops", args)
+        return self.call_json("seed_agent_run", args)
 
-    def seedagent_artifacts_download(
+    def seed_agent_artifacts_download(
         self,
         job_id: str,
         out_dir: str = "./seedops_artifacts",
@@ -95,4 +96,79 @@ class SeedAgentAPI:
             "limit": int(limit),
             "chunk_bytes": int(chunk_bytes),
         }
-        return self.call_json("seedagent_artifacts_download", args)
+        return self.call_json("seed_agent_artifacts_download", args)
+
+    def seedagent_policy_check(self, command: str, policy_profile: str = "read_only") -> Dict[str, Any]:
+        warnings.warn(
+            "seedagent_policy_check() is deprecated; use seed_agent_policy_check()",
+            DeprecationWarning,
+            stacklevel=2,
+        )
+        return self.seed_agent_policy_check(command=command, policy_profile=policy_profile)
+
+    def seedagent_compile_playbook(
+        self,
+        request: str,
+        workspace_name: str = "lab1",
+        attach_output_dir: str | None = None,
+        attach_name_regex: str | None = None,
+        policy_profile: str = "read_only",
+    ) -> Dict[str, Any]:
+        warnings.warn(
+            "seedagent_compile_playbook() is deprecated; use seed_agent_plan()",
+            DeprecationWarning,
+            stacklevel=2,
+        )
+        return self.seed_agent_plan(
+            request=request,
+            workspace_name=workspace_name,
+            attach_output_dir=attach_output_dir,
+            attach_name_regex=attach_name_regex,
+            policy_profile=policy_profile,
+        )
+
+    def seedagent_ops(
+        self,
+        request: str,
+        workspace_name: str = "lab1",
+        attach_output_dir: str | None = None,
+        attach_name_regex: str | None = None,
+        policy_profile: str = "read_only",
+        follow_job: bool = True,
+        download_artifacts: bool = False,
+        artifacts_dir: str = "./seedops_artifacts",
+    ) -> Dict[str, Any]:
+        warnings.warn(
+            "seedagent_ops() is deprecated; use seed_agent_run()",
+            DeprecationWarning,
+            stacklevel=2,
+        )
+        return self.seed_agent_run(
+            request=request,
+            workspace_name=workspace_name,
+            attach_output_dir=attach_output_dir,
+            attach_name_regex=attach_name_regex,
+            policy_profile=policy_profile,
+            follow_job=follow_job,
+            download_artifacts=download_artifacts,
+            artifacts_dir=artifacts_dir,
+        )
+
+    def seedagent_artifacts_download(
+        self,
+        job_id: str,
+        out_dir: str = "./seedops_artifacts",
+        limit: int = 200,
+        chunk_bytes: int = 65536,
+    ) -> Dict[str, Any]:
+        warnings.warn(
+            "seedagent_artifacts_download() is deprecated; use seed_agent_artifacts_download()",
+            DeprecationWarning,
+            stacklevel=2,
+        )
+        return self.seed_agent_artifacts_download(
+            job_id=job_id,
+            out_dir=out_dir,
+            limit=limit,
+            chunk_bytes=chunk_bytes,
+        )

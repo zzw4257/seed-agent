@@ -113,10 +113,13 @@ outer-shell clients such as Codex can use a stable ops surface while SeedAgent
 handles planning + execution details.
 
 SeedAgent tool surface:
-- `seedagent_ops(...)`
-- `seedagent_compile_playbook(...)`
-- `seedagent_policy_check(...)`
-- `seedagent_artifacts_download(...)`
+- `seed_agent_run(...)`
+- `seed_agent_plan(...)`
+- `seed_agent_policy_check(...)`
+- `seed_agent_artifacts_download(...)`
+
+Compatibility note (one milestone): legacy `seedagent_*` aliases are still
+served but marked deprecated in responses.
 
 Codex config for this flow is Seed-Agent dedicated only:
 

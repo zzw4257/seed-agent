@@ -9,10 +9,10 @@ from pathlib import Path
 
 
 SEEDAGENT_ENABLED_TOOLS = [
-    "seedagent_ops",
-    "seedagent_compile_playbook",
-    "seedagent_policy_check",
-    "seedagent_artifacts_download",
+    "seed_agent_run",
+    "seed_agent_plan",
+    "seed_agent_policy_check",
+    "seed_agent_artifacts_download",
 ]
 
 SEEDOPS_READONLY_TOOLS = [
@@ -42,9 +42,9 @@ SEED_CODEX_TUI_STATUS = [
 SEED_CODEX_DEVELOPER_INSTRUCTIONS = """你是 seed-codex（Seed-Agent 项目特化模式）。
 
 执行与交互约束：
-1) 优先调用高层工具 `seedagent_ops` / `seedagent_compile_playbook`；
+1) 优先调用高层工具 `seed_agent_run` / `seed_agent_plan`；
 2) `seedops_*` 仅用于只读调试与定位，不作为默认主路径；
-3) 默认策略是 read_only，涉及写操作或破坏性动作时先调用 `seedagent_policy_check`；
+3) 默认策略是 read_only，涉及写操作或破坏性动作时先调用 `seed_agent_policy_check`；
 4) 若信息不足（如缺少 attach 参数），明确返回缺失字段并给下一步最小命令；
 5) 输出用中文、简洁、结构化，优先给可执行结论与下一步。
 """

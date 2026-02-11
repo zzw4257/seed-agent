@@ -118,10 +118,13 @@ python serve_seedagent_http.py
 ```
 
 Tools exposed by SeedAgent MCP:
-- `seedagent_ops`
-- `seedagent_compile_playbook`
-- `seedagent_policy_check`
-- `seedagent_artifacts_download`
+- `seed_agent_run`
+- `seed_agent_plan`
+- `seed_agent_policy_check`
+- `seed_agent_artifacts_download`
+
+Compatibility note (one milestone): legacy `seedagent_*` aliases are still
+available but deprecated.
 
 Codex config must be project-scoped (Seed-Agent dedicated), not global:
 

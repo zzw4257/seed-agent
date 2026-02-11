@@ -96,9 +96,15 @@ def _llm_safe_plan(**kwargs):
 
 def test_seedagent_policy_check_blocks_risky_command():
     service = SeedAgentService(api_factory=FakeSeedOpsAPI)
-    result = service.policy_check(command="ip route add 10.0.0.0/24 via 10.0.0.1", policy_profile="read_only")
+    result = service.policy_check(
+        command="ip route add 10.0.0.0/24 via 10.0.0.1",
+        policy_profile="read_only",
+        invoked_tool="seed_agent_policy_check",
+    )
     assert result["status"] == "blocked"
     assert result["allowed"] is False
+    assert result["canonical_tool"] == "seed_agent_policy_check"
+    assert result["deprecated_alias_used"] is False
 
 
 def test_seedagent_ops_success(tmp_path: Path):
@@ -113,11 +119,14 @@ def test_seedagent_ops_success(tmp_path: Path):
         follow_job=True,
         download_artifacts=True,
         artifacts_dir=str(tmp_path),
+        invoked_tool="seed_agent_run",
     )
 
     assert result["status"] == "ok"
     assert result["summary"]["job_status"] == "succeeded"
     assert result["summary"]["downloaded_count"] == 1
+    assert result["canonical_tool"] == "seed_agent_run"
+    assert result["deprecated_alias_used"] is False
 
 
 def test_seedagent_ops_blocks_risky_request_without_execution():
@@ -128,10 +137,14 @@ def test_seedagent_ops_blocks_risky_request_without_execution():
         request="Inject fault by killing process on routers",
         workspace_name="lab1",
         policy_profile="read_only",
+        invoked_tool="seedagent_ops",
     )
 
     assert result["status"] == "blocked"
     assert api.playbook_run_called is False
+    assert result["canonical_tool"] == "seed_agent_run"
+    assert result["deprecated_alias_used"] is True
+    assert result["deprecations"]
 
 
 def test_seedagent_ops_upstream_error_when_api_init_fails():
@@ -143,14 +156,24 @@ def test_seedagent_ops_upstream_error_when_api_init_fails():
         request="summarize bgp",
         workspace_name="lab1",
         policy_profile="read_only",
+        invoked_tool="seed_agent_run",
     )
     assert result["status"] == "upstream_error"
+    assert result["canonical_tool"] == "seed_agent_run"
 
 
 def test_seedagent_artifacts_download(tmp_path: Path):
     api = FakeSeedOpsAPI()
     service = SeedAgentService(api_factory=lambda: api, llm_planner=_llm_safe_plan)
 
-    result = service.download_artifacts(job_id="job1", out_dir=str(tmp_path), limit=10, chunk_bytes=1024)
+    result = service.download_artifacts(
+        job_id="job1",
+        out_dir=str(tmp_path),
+        limit=10,
+        chunk_bytes=1024,
+        invoked_tool="seedagent_artifacts_download",
+    )
     assert result["status"] == "ok"
     assert len(result["downloaded"]) == 1
+    assert result["canonical_tool"] == "seed_agent_artifacts_download"
+    assert result["deprecated_alias_used"] is True

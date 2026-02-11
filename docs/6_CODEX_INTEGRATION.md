@@ -87,10 +87,10 @@ Recommended when:
 ### Option B (recommended): Codex CLI → Seed-Agent-as-MCP → SeedOps MCP server
 
 Make `seed-agent` a **thin MCP server** that exposes a few **high-level tools**:
-- `seedagent_ops(request, workspace_hint, attach_hint, policy_profile)`
-- `seedagent_build(request, output_dir, ...)` (optional)
-- `seedagent_playbook_compile(request) -> playbook_yaml`
-- `seedagent_explain_inventory(...)`
+- `seed_agent_run(request, workspace_hint, attach_hint, policy_profile)`
+- `seed_agent_build(request, output_dir, ...)` (optional, future)
+- `seed_agent_plan(request) -> playbook_yaml`
+- `seed_agent_inventory_explain(...)` (optional, future)
 
 Then Codex CLI uses these higher-level tools, while the Seed Agent internally:
 - generates safe playbooks
@@ -136,7 +136,7 @@ Not recommended:
 ### 3.2 Control flows
 
 **Attach + Observe + Act**
-1. Codex calls `seedagent_ops("attach to /path/to/output and summarize bgp", ...)`
+1. Codex calls `seed_agent_run("attach to /path/to/output and summarize bgp", ...)`
 2. Seed Agent:
    - ensures workspace exists + attached
    - refresh inventory
@@ -145,7 +145,7 @@ Not recommended:
    - returns structured summary + pointers to artifacts
 
 **Artifact retrieval**
-1. Codex calls `seedagent_artifacts_download(job_id, out_dir)` (optional helper)
+1. Codex calls `seed_agent_artifacts_download(job_id, out_dir)` (optional helper)
 2. Seed Agent pulls via `artifact_read_chunk` and writes locally (or streams chunks back)
 
 ---
@@ -171,8 +171,11 @@ python scripts/render_codex_seed_config.py --write-codex-home --codex-home "$COD
 `seed_codex_ops` includes project-specialized defaults:
 - TUI status line optimized for operations (`project-root`, `git-branch`, context/tokens)
 - pragmatic response style with concise outputs
-- `seedagent` as primary tool path, `seedops` as read-only debug surface
+- `seed_agent` as primary tool path, `seedops` as read-only debug surface
 - `web_search = "disabled"` by default for local deterministic workflows
+
+Compatibility window (one milestone): `seed_agent_*` is canonical, while
+legacy `seedagent_*` aliases remain available with deprecation metadata.
 
 ### 4.1 SeedOps server (direct)
 
@@ -210,20 +213,20 @@ Notes:
 
 ### 5.2 Tools (v0, intentionally small)
 
-1) `seedagent_ops(request: str, workspace_name: str = "lab1", attach_output_dir: str | None = None, attach_name_regex: str | None = None) -> str`
+1) `seed_agent_run(request: str, workspace_name: str = "lab1", attach_output_dir: str | None = None, attach_name_regex: str | None = None) -> str`
 - returns JSON string:
   - resolved workspace_id
   - generated playbook_yaml
   - job_id + status
   - summary + artifact ids
 
-2) `seedagent_compile_playbook(request: str, defaults: dict = {}, workspace_hint: dict = {}) -> str`
+2) `seed_agent_plan(request: str, defaults: dict = {}, workspace_hint: dict = {}) -> str`
 - returns JSON string:
   - `playbook_yaml`
   - `selector_defaults`
   - warnings/questions
 
-3) `seedagent_policy_check(command: str) -> str`
+3) `seed_agent_policy_check(command: str) -> str`
 - returns JSON string:
   - `{allowed: true|false, reason: "...", requires_confirmation: true|false}`
 
@@ -276,10 +279,10 @@ Current branch now includes an OPS-only MVP for the recommended architecture:
 
 ### SeedAgent MCP tool surface
 
-1) `seedagent_ops(request, workspace_name, attach_output_dir, attach_name_regex, policy_profile, follow_job, download_artifacts, artifacts_dir)`
-2) `seedagent_compile_playbook(request, workspace_name, attach_output_dir, attach_name_regex, policy_profile)`
-3) `seedagent_policy_check(command, policy_profile)`
-4) `seedagent_artifacts_download(job_id, out_dir, limit, chunk_bytes)`
+1) `seed_agent_run(request, workspace_name, attach_output_dir, attach_name_regex, policy_profile, follow_job, download_artifacts, artifacts_dir)`
+2) `seed_agent_plan(request, workspace_name, attach_output_dir, attach_name_regex, policy_profile)`
+3) `seed_agent_policy_check(command, policy_profile)`
+4) `seed_agent_artifacts_download(job_id, out_dir, limit, chunk_bytes)`
 
 ### SeedOps capability discovery
 

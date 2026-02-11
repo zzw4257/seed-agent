@@ -117,10 +117,10 @@ python main.py 'get_topology_summary()'
 
 `serve_seedagent_http.py` exposes four high-level tools:
 
-- `seedagent_ops(...)`
-- `seedagent_compile_playbook(...)`
-- `seedagent_policy_check(...)`
-- `seedagent_artifacts_download(...)`
+- `seed_agent_run(...)`
+- `seed_agent_plan(...)`
+- `seed_agent_policy_check(...)`
+- `seed_agent_artifacts_download(...)`
 
 Response statuses are machine-routable:
 
@@ -138,9 +138,14 @@ Response statuses are machine-routable:
 This repository ships a dedicated Codex profile (`seed_codex_ops`) with:
 
 - project-scoped config (`CODEX_HOME=./.codex-seed-agent`)
-- high-level tool preference (`seedagent_*` first)
+- high-level tool preference (`seed_agent_*` first)
 - read-only-first behavioral guidance for OPS requests
 - concise Chinese operator-style output defaults
+
+Compatibility window (one milestone):
+
+- Canonical tools: `seed_agent_*`
+- Legacy aliases: `seedagent_*` (deprecated, removed in next milestone)
 
 Generate config:
 

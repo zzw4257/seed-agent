@@ -31,6 +31,11 @@ _RISKY_REQUEST_HINTS = (
 class SeedAgentService:
     """High-level orchestration service used by SeedAgent MCP tools."""
 
+    _DEPRECATION_NOTICE = (
+        "Legacy seedagent_* tool names are deprecated and will be removed in the next milestone. "
+        "Use canonical seed_agent_* names instead."
+    )
+
     def __init__(
         self,
         *,
@@ -44,14 +49,31 @@ class SeedAgentService:
         self._fallback_planner = fallback_planner
         self._sleep = sleep_fn
 
-    def policy_check(self, *, command: str, policy_profile: str = "read_only") -> dict[str, Any]:
+    def _response_meta(self, *, canonical_tool: str, invoked_tool: str | None = None) -> dict[str, Any]:
+        invoked = str(invoked_tool or canonical_tool)
+        alias_used = invoked != canonical_tool
+        return {
+            "canonical_tool": canonical_tool,
+            "deprecated_alias_used": alias_used,
+            "deprecations": [self._DEPRECATION_NOTICE] if alias_used else [],
+        }
+
+    def policy_check(
+        self,
+        *,
+        command: str,
+        policy_profile: str = "read_only",
+        invoked_tool: str | None = None,
+    ) -> dict[str, Any]:
         profile = resolve_policy_profile(policy_profile)
         allowed, reason, requires_confirmation = evaluate_command_policy(command, profile)
+        response_meta = self._response_meta(canonical_tool="seed_agent_policy_check", invoked_tool=invoked_tool)
         payload = PolicyCheckResponse(
             request_id=str(uuid.uuid4()),
             status="ok" if allowed else "blocked",
             warnings=[],
             errors=[] if allowed else [reason],
+            **response_meta,
             command=str(command or ""),
             policy_profile=profile,
             allowed=allowed,
@@ -72,10 +94,12 @@ class SeedAgentService:
         follow_job: bool = True,
         download_artifacts: bool = False,
         artifacts_dir: str = "./seedops_artifacts",
+        invoked_tool: str | None = None,
     ) -> dict[str, Any]:
         rid = request_id or str(uuid.uuid4())
         profile = resolve_policy_profile(policy_profile)
         warnings: list[str] = []
+        response_meta = self._response_meta(canonical_tool="seed_agent_plan", invoked_tool=invoked_tool)
 
         if profile == "read_only" and any(hint in request.lower() for hint in _RISKY_REQUEST_HINTS):
             blocked = CompiledPlanResponse(
@@ -83,6 +107,7 @@ class SeedAgentService:
                 status="blocked",
                 warnings=[],
                 errors=["Request contains risky intent that is blocked by read_only policy."],
+                **response_meta,
                 planner_mode="template_fallback",
                 workspace=WorkspacePlan(name=workspace_name),
                 policy={
@@ -122,6 +147,7 @@ class SeedAgentService:
                 status="ok",
                 warnings=list(warnings),
                 errors=[],
+                **response_meta,
                 planner_mode="llm_primary",
                 playbook_yaml=llm_plan.playbook_yaml,
                 workspace=llm_plan.workspace,
@@ -147,6 +173,9 @@ class SeedAgentService:
             compiled.download_artifacts = bool(download_artifacts)
             compiled.artifacts_dir = str(artifacts_dir or compiled.artifacts_dir)
             compiled.warnings.extend(warnings)
+            compiled.canonical_tool = str(response_meta.get("canonical_tool") or compiled.canonical_tool)
+            compiled.deprecated_alias_used = bool(response_meta.get("deprecated_alias_used"))
+            compiled.deprecations = list(response_meta.get("deprecations") or [])
 
         policy_eval = check_playbook_policy(compiled.playbook_yaml or "", profile)
         compiled.policy = {**compiled.policy, **policy_eval}
@@ -168,6 +197,9 @@ class SeedAgentService:
             fallback.warnings.extend(compiled.warnings)
             fallback.warnings.append("LLM plan violated policy; switched to template fallback.")
             fallback.policy = {**fallback.policy, **check_playbook_policy(fallback.playbook_yaml or "", profile)}
+            fallback.canonical_tool = str(response_meta.get("canonical_tool") or fallback.canonical_tool)
+            fallback.deprecated_alias_used = bool(response_meta.get("deprecated_alias_used"))
+            fallback.deprecations = list(response_meta.get("deprecations") or [])
             compiled = fallback
 
         if llm_error is not None and compiled.planner_mode == "template_fallback":
@@ -195,8 +227,10 @@ class SeedAgentService:
         follow_job: bool = True,
         download_artifacts: bool = False,
         artifacts_dir: str = "./seedops_artifacts",
+        invoked_tool: str | None = None,
     ) -> dict[str, Any]:
         rid = str(uuid.uuid4())
+        response_meta = self._response_meta(canonical_tool="seed_agent_run", invoked_tool=invoked_tool)
         compiled_dict = self.compile_playbook(
             request=request,
             workspace_name=workspace_name,
@@ -216,6 +250,7 @@ class SeedAgentService:
                 status=compiled.status,
                 warnings=list(compiled.warnings),
                 errors=list(compiled.errors),
+                **response_meta,
                 compiled_plan=compiled,
                 job={},
                 artifacts={},
@@ -231,6 +266,7 @@ class SeedAgentService:
                 status="upstream_error",
                 warnings=list(compiled.warnings),
                 errors=[f"failed to initialize SeedOps API: {exc}"],
+                **response_meta,
                 compiled_plan=compiled,
             )
             return resp.model_dump()
@@ -255,6 +291,7 @@ class SeedAgentService:
                     status="error",
                     warnings=list(compiled.warnings),
                     errors=[f"playbook validation failed: {validation.get('error') or 'invalid playbook'}"],
+                    **response_meta,
                     compiled_plan=compiled,
                     summary={"validation": validation},
                 )
@@ -302,6 +339,7 @@ class SeedAgentService:
                 status=status,
                 warnings=list(compiled.warnings),
                 errors=errors,
+                **response_meta,
                 compiled_plan=compiled,
                 job={
                     "run": run_result,
@@ -321,6 +359,7 @@ class SeedAgentService:
                 status="timeout",
                 warnings=list(compiled.warnings),
                 errors=[str(exc)],
+                **response_meta,
                 compiled_plan=compiled,
             )
             return resp.model_dump()
@@ -330,6 +369,7 @@ class SeedAgentService:
                 status="upstream_error",
                 warnings=list(compiled.warnings),
                 errors=[str(exc)],
+                **response_meta,
                 compiled_plan=compiled,
             )
             return resp.model_dump()
@@ -339,6 +379,7 @@ class SeedAgentService:
                 status="error",
                 warnings=list(compiled.warnings),
                 errors=[str(exc)],
+                **response_meta,
                 compiled_plan=compiled,
             )
             return resp.model_dump()
@@ -350,8 +391,10 @@ class SeedAgentService:
         out_dir: str = "./seedops_artifacts",
         limit: int = 200,
         chunk_bytes: int = 65536,
+        invoked_tool: str | None = None,
     ) -> dict[str, Any]:
         rid = str(uuid.uuid4())
+        response_meta = self._response_meta(canonical_tool="seed_agent_artifacts_download", invoked_tool=invoked_tool)
         try:
             api = self._api_factory()
             artifacts = api.artifacts_list(job_id, limit=int(limit))
@@ -366,6 +409,7 @@ class SeedAgentService:
                 status="ok",
                 warnings=[],
                 errors=[],
+                **response_meta,
                 job_id=job_id,
                 out_dir=str(out_dir),
                 downloaded=downloaded,
@@ -377,6 +421,7 @@ class SeedAgentService:
                 status="upstream_error",
                 warnings=[],
                 errors=[str(exc)],
+                **response_meta,
                 job_id=job_id,
                 out_dir=str(out_dir),
                 downloaded=[],
@@ -388,6 +433,7 @@ class SeedAgentService:
                 status="error",
                 warnings=[],
                 errors=[str(exc)],
+                **response_meta,
                 job_id=job_id,
                 out_dir=str(out_dir),
                 downloaded=[],

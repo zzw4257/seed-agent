@@ -14,7 +14,12 @@ class SeedAgentResponseBase(BaseModel):
     status: SeedAgentStatus
     warnings: list[str] = Field(default_factory=list)
     errors: list[str] = Field(default_factory=list)
-    api_version: str = "seedagent.v1"
+    api_version: str = "seed_agent.v2"
+    service_surface: str = "seed_agent_mcp"
+    agent_core: str = "seed-agent"
+    canonical_tool: str = ""
+    deprecated_alias_used: bool = False
+    deprecations: list[str] = Field(default_factory=list)
 
 
 class WorkspaceAttachHint(BaseModel):

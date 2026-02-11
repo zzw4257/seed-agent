@@ -52,14 +52,18 @@ def _json(data) -> str:
 
 def register_tools(app: FastMCP) -> None:
     @app.tool()
-    def seedagent_policy_check(command: str, policy_profile: str = "read_only") -> str:
-        """Check whether a command is allowed by the selected SeedAgent policy profile."""
+    def seed_agent_policy_check(command: str, policy_profile: str = "read_only") -> str:
+        """Check whether a command is allowed by the selected Seed Agent policy profile."""
 
-        result = get_service().policy_check(command=command, policy_profile=policy_profile)
+        result = get_service().policy_check(
+            command=command,
+            policy_profile=policy_profile,
+            invoked_tool="seed_agent_policy_check",
+        )
         return _json(result)
 
     @app.tool()
-    def seedagent_compile_playbook(
+    def seed_agent_plan(
         request: str,
         workspace_name: str = "lab1",
         attach_output_dir: str | None = None,
@@ -77,11 +81,12 @@ def register_tools(app: FastMCP) -> None:
             follow_job=True,
             download_artifacts=False,
             artifacts_dir="./seedops_artifacts",
+            invoked_tool="seed_agent_plan",
         )
         return _json(result)
 
     @app.tool()
-    def seedagent_ops(
+    def seed_agent_run(
         request: str,
         workspace_name: str = "lab1",
         attach_output_dir: str | None = None,
@@ -102,11 +107,12 @@ def register_tools(app: FastMCP) -> None:
             follow_job=follow_job,
             download_artifacts=download_artifacts,
             artifacts_dir=artifacts_dir,
+            invoked_tool="seed_agent_run",
         )
         return _json(result)
 
     @app.tool()
-    def seedagent_artifacts_download(
+    def seed_agent_artifacts_download(
         job_id: str,
         out_dir: str = "./seedops_artifacts",
         limit: int = 200,
@@ -119,6 +125,85 @@ def register_tools(app: FastMCP) -> None:
             out_dir=out_dir,
             limit=limit,
             chunk_bytes=chunk_bytes,
+            invoked_tool="seed_agent_artifacts_download",
+        )
+        return _json(result)
+
+    @app.tool()
+    def seedagent_policy_check(command: str, policy_profile: str = "read_only") -> str:
+        """Deprecated alias for seed_agent_policy_check."""
+
+        result = get_service().policy_check(
+            command=command,
+            policy_profile=policy_profile,
+            invoked_tool="seedagent_policy_check",
+        )
+        return _json(result)
+
+    @app.tool()
+    def seedagent_compile_playbook(
+        request: str,
+        workspace_name: str = "lab1",
+        attach_output_dir: str | None = None,
+        attach_name_regex: str | None = None,
+        policy_profile: str = "read_only",
+    ) -> str:
+        """Deprecated alias for seed_agent_plan."""
+
+        result = get_service().compile_playbook(
+            request=request,
+            workspace_name=workspace_name,
+            attach_output_dir=attach_output_dir,
+            attach_name_regex=attach_name_regex,
+            policy_profile=policy_profile,
+            follow_job=True,
+            download_artifacts=False,
+            artifacts_dir="./seedops_artifacts",
+            invoked_tool="seedagent_compile_playbook",
+        )
+        return _json(result)
+
+    @app.tool()
+    def seedagent_ops(
+        request: str,
+        workspace_name: str = "lab1",
+        attach_output_dir: str | None = None,
+        attach_name_regex: str | None = None,
+        policy_profile: str = "read_only",
+        follow_job: bool = True,
+        download_artifacts: bool = False,
+        artifacts_dir: str = "./seedops_artifacts",
+    ) -> str:
+        """Deprecated alias for seed_agent_run."""
+
+        result = get_service().run_ops(
+            request=request,
+            workspace_name=workspace_name,
+            attach_output_dir=attach_output_dir,
+            attach_name_regex=attach_name_regex,
+            policy_profile=policy_profile,
+            follow_job=follow_job,
+            download_artifacts=download_artifacts,
+            artifacts_dir=artifacts_dir,
+            invoked_tool="seedagent_ops",
+        )
+        return _json(result)
+
+    @app.tool()
+    def seedagent_artifacts_download(
+        job_id: str,
+        out_dir: str = "./seedops_artifacts",
+        limit: int = 200,
+        chunk_bytes: int = 65536,
+    ) -> str:
+        """Deprecated alias for seed_agent_artifacts_download."""
+
+        result = get_service().download_artifacts(
+            job_id=job_id,
+            out_dir=out_dir,
+            limit=limit,
+            chunk_bytes=chunk_bytes,
+            invoked_tool="seedagent_artifacts_download",
         )
         return _json(result)
 
