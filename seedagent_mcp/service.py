@@ -58,6 +58,43 @@ class SeedAgentService:
             "deprecations": [self._DEPRECATION_NOTICE] if alias_used else [],
         }
 
+    def _build_fallback_plan(
+        self,
+        *,
+        request_id: str,
+        request: str,
+        workspace_name: str,
+        attach_output_dir: str | None,
+        attach_name_regex: str | None,
+        policy_profile: str,
+        follow_job: bool,
+        download_artifacts: bool,
+        artifacts_dir: str,
+        fallback_reason: str,
+        inherited_warnings: list[str] | None = None,
+        response_meta: dict[str, Any] | None = None,
+    ) -> CompiledPlanResponse:
+        fallback = self._fallback_planner(
+            request_id=request_id,
+            request=request,
+            workspace_name=workspace_name,
+            attach_output_dir=attach_output_dir,
+            attach_name_regex=attach_name_regex,
+            policy_profile=policy_profile,
+            fallback_reason=fallback_reason,
+        )
+        fallback.follow_job = bool(follow_job)
+        fallback.download_artifacts = bool(download_artifacts)
+        fallback.artifacts_dir = str(artifacts_dir or fallback.artifacts_dir)
+        fallback.warnings.extend(list(inherited_warnings or []))
+        fallback.policy = {**fallback.policy, **check_playbook_policy(fallback.playbook_yaml or "", policy_profile)}
+
+        if response_meta is not None:
+            fallback.canonical_tool = str(response_meta.get("canonical_tool") or fallback.canonical_tool)
+            fallback.deprecated_alias_used = bool(response_meta.get("deprecated_alias_used"))
+            fallback.deprecations = list(response_meta.get("deprecations") or [])
+        return fallback
+
     def policy_check(
         self,
         *,
@@ -160,46 +197,41 @@ class SeedAgentService:
             )
         except Exception as exc:
             llm_error = exc
-            compiled = self._fallback_planner(
+            compiled = self._build_fallback_plan(
                 request_id=rid,
                 request=request,
                 workspace_name=workspace_name,
                 attach_output_dir=attach_output_dir,
                 attach_name_regex=attach_name_regex,
                 policy_profile=profile,
+                follow_job=follow_job,
+                download_artifacts=download_artifacts,
+                artifacts_dir=str(artifacts_dir),
                 fallback_reason=str(exc),
+                inherited_warnings=warnings,
+                response_meta=response_meta,
             )
-            compiled.follow_job = bool(follow_job)
-            compiled.download_artifacts = bool(download_artifacts)
-            compiled.artifacts_dir = str(artifacts_dir or compiled.artifacts_dir)
-            compiled.warnings.extend(warnings)
-            compiled.canonical_tool = str(response_meta.get("canonical_tool") or compiled.canonical_tool)
-            compiled.deprecated_alias_used = bool(response_meta.get("deprecated_alias_used"))
-            compiled.deprecations = list(response_meta.get("deprecations") or [])
 
         policy_eval = check_playbook_policy(compiled.playbook_yaml or "", profile)
         compiled.policy = {**compiled.policy, **policy_eval}
 
         if not bool(policy_eval.get("allowed", False)) and compiled.planner_mode == "llm_primary":
             # Deterministic downgrade when LLM plan violates read-only policy.
-            fallback = self._fallback_planner(
+            fallback = self._build_fallback_plan(
                 request_id=rid,
                 request=request,
                 workspace_name=workspace_name,
                 attach_output_dir=attach_output_dir,
                 attach_name_regex=attach_name_regex,
                 policy_profile=profile,
+                follow_job=follow_job,
+                download_artifacts=download_artifacts,
+                artifacts_dir=str(artifacts_dir),
                 fallback_reason="LLM plan violated policy",
+                inherited_warnings=compiled.warnings,
+                response_meta=response_meta,
             )
-            fallback.follow_job = bool(follow_job)
-            fallback.download_artifacts = bool(download_artifacts)
-            fallback.artifacts_dir = str(artifacts_dir or fallback.artifacts_dir)
-            fallback.warnings.extend(compiled.warnings)
             fallback.warnings.append("LLM plan violated policy; switched to template fallback.")
-            fallback.policy = {**fallback.policy, **check_playbook_policy(fallback.playbook_yaml or "", profile)}
-            fallback.canonical_tool = str(response_meta.get("canonical_tool") or fallback.canonical_tool)
-            fallback.deprecated_alias_used = bool(response_meta.get("deprecated_alias_used"))
-            fallback.deprecations = list(response_meta.get("deprecations") or [])
             compiled = fallback
 
         if llm_error is not None and compiled.planner_mode == "template_fallback":
@@ -286,16 +318,74 @@ class SeedAgentService:
 
             validation = api.playbook_validate(compiled.playbook_yaml or "")
             if not bool(validation.get("valid", False)):
-                resp = OpsRunResponse(
-                    request_id=rid,
-                    status="error",
-                    warnings=list(compiled.warnings),
-                    errors=[f"playbook validation failed: {validation.get('error') or 'invalid playbook'}"],
-                    **response_meta,
-                    compiled_plan=compiled,
-                    summary={"validation": validation},
-                )
-                return resp.model_dump()
+                validation_error = str(validation.get("error") or "invalid playbook")
+                if compiled.planner_mode == "llm_primary":
+                    fallback = self._build_fallback_plan(
+                        request_id=rid,
+                        request=request,
+                        workspace_name=workspace_name,
+                        attach_output_dir=attach_output_dir,
+                        attach_name_regex=attach_name_regex,
+                        policy_profile=resolve_policy_profile(policy_profile),
+                        follow_job=compiled.follow_job,
+                        download_artifacts=compiled.download_artifacts,
+                        artifacts_dir=compiled.artifacts_dir,
+                        fallback_reason=f"LLM playbook validation failed: {validation_error}",
+                        inherited_warnings=compiled.warnings,
+                    )
+                    fallback.canonical_tool = compiled.canonical_tool
+                    fallback.deprecated_alias_used = compiled.deprecated_alias_used
+                    fallback.deprecations = list(compiled.deprecations)
+                    fallback.warnings.append(
+                        f"LLM playbook failed SeedOps validation ({validation_error}); switched to template fallback."
+                    )
+                    if fallback.status == "ok" and not bool(fallback.policy.get("allowed", False)):
+                        fallback.status = "blocked"
+                        blocked_reasons = list(fallback.policy.get("blocked_reasons") or [])
+                        fallback.errors.extend(blocked_reasons or ["policy blocked generated playbook"])
+
+                    if fallback.status != "ok":
+                        resp = OpsRunResponse(
+                            request_id=rid,
+                            status=fallback.status,
+                            warnings=list(fallback.warnings),
+                            errors=list(fallback.errors),
+                            **response_meta,
+                            compiled_plan=fallback,
+                            job={},
+                            artifacts={},
+                            summary={"validation": validation, "message": "Execution skipped due to fallback plan status."},
+                        )
+                        return resp.model_dump()
+
+                    fallback_validation = api.playbook_validate(fallback.playbook_yaml or "")
+                    if not bool(fallback_validation.get("valid", False)):
+                        resp = OpsRunResponse(
+                            request_id=rid,
+                            status="error",
+                            warnings=list(fallback.warnings),
+                            errors=[
+                                "playbook validation failed after fallback: "
+                                f"{fallback_validation.get('error') or 'invalid fallback playbook'}"
+                            ],
+                            **response_meta,
+                            compiled_plan=fallback,
+                            summary={"validation": validation, "fallback_validation": fallback_validation},
+                        )
+                        return resp.model_dump()
+                    compiled = fallback
+                    validation = fallback_validation
+                else:
+                    resp = OpsRunResponse(
+                        request_id=rid,
+                        status="error",
+                        warnings=list(compiled.warnings),
+                        errors=[f"playbook validation failed: {validation_error}"],
+                        **response_meta,
+                        compiled_plan=compiled,
+                        summary={"validation": validation},
+                    )
+                    return resp.model_dump()
 
             run_result = api.playbook_run(workspace_id, compiled.playbook_yaml or "")
             job_id = str(run_result.get("job_id") or "")

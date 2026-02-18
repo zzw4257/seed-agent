@@ -143,6 +143,12 @@ Response statuses are machine-routable:
 - `timeout`
 - `error`
 
+`seed_agent_run` behavior is deterministic under planner drift:
+
+- LLM plan is attempted first.
+- If SeedOps validation rejects the generated playbook, service auto-switches to template fallback and continues execution.
+- Response `warnings` explicitly record this downgrade.
+
 ---
 
 ## Seed-Codex project specialization

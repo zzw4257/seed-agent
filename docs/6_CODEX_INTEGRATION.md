@@ -284,6 +284,7 @@ Current branch now includes an OPS-only MVP for the recommended architecture:
 
 - `Codex -> SeedAgent MCP -> SeedOps MCP`
 - LLM-first planner with deterministic fallback templates
+- automatic fallback on LLM playbook validation failure during `seed_agent_run`
 - read-only-first policy checks for `ops_exec`
 - optional end-to-end artifact download helper
 

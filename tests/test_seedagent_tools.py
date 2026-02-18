@@ -69,6 +69,13 @@ class FakeSeedOpsAPI:
         return {"artifact_id": artifact_id, "out_path": str(p), "bytes_written": 2, "chunk_bytes": chunk_bytes}
 
 
+class FakeSeedOpsAPIInvalidLlmPlan(FakeSeedOpsAPI):
+    def playbook_validate(self, playbook_yaml: str):
+        if "name: llm_plan" in playbook_yaml:
+            return {"valid": False, "error": "inject_fault requires fault_type"}
+        return super().playbook_validate(playbook_yaml)
+
+
 def _llm_safe_plan(**kwargs):
     output_dir = kwargs.get("attach_output_dir") or "/tmp/output"
     return LlmPlannerOutput(
@@ -177,3 +184,26 @@ def test_seedagent_artifacts_download(tmp_path: Path):
     assert len(result["downloaded"]) == 1
     assert result["canonical_tool"] == "seed_agent_artifacts_download"
     assert result["deprecated_alias_used"] is True
+
+
+def test_seedagent_ops_auto_fallback_when_llm_plan_validation_fails(tmp_path: Path):
+    api = FakeSeedOpsAPIInvalidLlmPlan(terminal_status="succeeded")
+    service = SeedAgentService(api_factory=lambda: api, llm_planner=_llm_safe_plan)
+
+    result = service.run_ops(
+        request="attach and summarize bgp",
+        workspace_name="lab1",
+        attach_output_dir="/tmp/output",
+        policy_profile="read_only",
+        follow_job=True,
+        download_artifacts=True,
+        artifacts_dir=str(tmp_path),
+        invoked_tool="seed_agent_run",
+    )
+
+    assert result["status"] == "ok"
+    assert result["summary"]["job_status"] == "succeeded"
+    assert result["compiled_plan"]["planner_mode"] == "template_fallback"
+    assert result["compiled_plan"]["fallback_used"] is True
+    assert any("seedops validation" in warning.lower() for warning in result["warnings"])
+    assert api.playbook_run_called is True
