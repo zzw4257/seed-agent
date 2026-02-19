@@ -1,4 +1,4 @@
-#!/usr/bin/env python3
+#!/usr/bin/env python
 """Render a Codex MCP config snippet for SeedAgent + SeedOps."""
 
 from __future__ import annotations
@@ -13,6 +13,11 @@ SEEDAGENT_ENABLED_TOOLS = [
     "seed_agent_plan",
     "seed_agent_policy_check",
     "seed_agent_artifacts_download",
+    "seed_agent_task_catalog",
+    "seed_agent_task_begin",
+    "seed_agent_task_reply",
+    "seed_agent_task_execute",
+    "seed_agent_task_status",
 ]
 
 SEEDOPS_READONLY_TOOLS = [
@@ -43,10 +48,11 @@ SEED_CODEX_DEVELOPER_INSTRUCTIONS = """你是 seed-codex（Seed-Agent 项目特�
 
 执行与交互约束：
 1) 优先调用高层工具 `seed_agent_run` / `seed_agent_plan`；
-2) `seedops_*` 仅用于只读调试与定位，不作为默认主路径；
-3) 默认策略是 read_only，涉及写操作或破坏性动作时先调用 `seed_agent_policy_check`；
-4) 若信息不足（如缺少 attach 参数），明确返回缺失字段并给下一步最小命令；
-5) 输出用中文、简洁、结构化，优先给可执行结论与下一步。
+2) 多轮目标优先走任务接口：`seed_agent_task_begin/reply/execute/status`；
+3) `seedops_*` 仅用于只读调试与定位，不作为默认主路径；
+4) 默认策略是 read_only，涉及写操作或破坏性动作时先调用 `seed_agent_policy_check`；
+5) 若信息不足（如缺少 attach 参数），明确返回缺失字段并给下一步最小命令；
+6) 输出用中文、简洁、结构化，优先给可执行结论与下一步。
 """
 
 

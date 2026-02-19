@@ -6,7 +6,7 @@ from pydantic import BaseModel, Field, model_validator
 
 
 PlannerMode = Literal["llm_primary", "template_fallback"]
-SeedAgentStatus = Literal["ok", "needs_input", "blocked", "upstream_error", "timeout", "error"]
+SeedAgentStatus = Literal["ok", "needs_input", "awaiting_confirmation", "blocked", "upstream_error", "timeout", "error"]
 
 
 class SeedAgentResponseBase(BaseModel):

@@ -130,6 +130,80 @@ def register_tools(app: FastMCP) -> None:
         return _json(result)
 
     @app.tool()
+    def seed_agent_task_catalog(track: str = "all", baseline: str = "all") -> str:
+        """List mission tasks by optional track/baseline filters."""
+
+        result = get_service().task_catalog(
+            track=track,
+            baseline=baseline,
+            invoked_tool="seed_agent_task_catalog",
+        )
+        return _json(result)
+
+    @app.tool()
+    def seed_agent_task_begin(
+        task_id: str,
+        objective: str,
+        workspace_name: str = "lab1",
+        attach_output_dir: str | None = None,
+        attach_name_regex: str | None = None,
+        context_json: str = "{}",
+    ) -> str:
+        """Open a task session and return missing inputs/confirmation requirements."""
+
+        result = get_service().task_begin(
+            task_id=task_id,
+            objective=objective,
+            workspace_name=workspace_name,
+            attach_output_dir=attach_output_dir,
+            attach_name_regex=attach_name_regex,
+            context_json=context_json,
+            invoked_tool="seed_agent_task_begin",
+        )
+        return _json(result)
+
+    @app.tool()
+    def seed_agent_task_reply(session_id: str, answers_json: str) -> str:
+        """Reply to task questions with JSON object answers."""
+
+        result = get_service().task_reply(
+            session_id=session_id,
+            answers_json=answers_json,
+            invoked_tool="seed_agent_task_reply",
+        )
+        return _json(result)
+
+    @app.tool()
+    def seed_agent_task_execute(
+        session_id: str,
+        approval_token: str | None = None,
+        follow_job: bool = True,
+        download_artifacts: bool = False,
+        artifacts_dir: str = "./seedops_artifacts",
+    ) -> str:
+        """Execute a prepared task session through Seed-Agent orchestration."""
+
+        result = get_service().task_execute(
+            session_id=session_id,
+            approval_token=approval_token,
+            follow_job=follow_job,
+            download_artifacts=download_artifacts,
+            artifacts_dir=artifacts_dir,
+            invoked_tool="seed_agent_task_execute",
+        )
+        return _json(result)
+
+    @app.tool()
+    def seed_agent_task_status(session_id: str) -> str:
+        """Get latest status and decision log for a task session."""
+
+        result = get_service().task_status(
+            session_id=session_id,
+            invoked_tool="seed_agent_task_status",
+        )
+        return _json(result)
+
+    @app.tool()
     def seedagent_policy_check(command: str, policy_profile: str = "read_only") -> str:
         """Deprecated alias for seed_agent_policy_check."""
 

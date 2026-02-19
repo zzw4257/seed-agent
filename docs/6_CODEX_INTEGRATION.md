@@ -301,3 +301,27 @@ SeedOps now exposes `seedops_capabilities()` so planners can discover:
 - supported playbook action surface
 - default execution limits
 - available tool names
+
+---
+
+## 9) Platform task-engine extension (2026-02-18)
+
+To move from one-off demos to platform reuse, the MCP surface now includes mission APIs:
+
+1) `seed_agent_task_catalog(track="all", baseline="all")`
+2) `seed_agent_task_begin(task_id, objective, workspace_name, attach_output_dir, attach_name_regex, context_json)`
+3) `seed_agent_task_reply(session_id, answers_json)`
+4) `seed_agent_task_execute(session_id, approval_token, follow_job, download_artifacts, artifacts_dir)`
+5) `seed_agent_task_status(session_id)`
+
+Design points:
+
+- Task semantics are defined in YAML mission packs.
+- Task session state is persisted in SQLite (`.seed-agent-runtime/task_sessions.db` by default).
+- HITL is deterministic: `needs_input` for missing inputs, `awaiting_confirmation` for risky stages.
+- Execution path still reuses `seed_agent_run` / SeedOps playbooks; task layer adds reusable intent/state handling.
+
+User shell integration:
+
+- `scripts/seed-codex mission list|start|reply|execute|status`
+- `examples/agent-missions/` provides six reusable mission definitions (security/troubleshooting/research).

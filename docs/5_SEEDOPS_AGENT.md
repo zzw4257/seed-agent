@@ -117,6 +117,11 @@ SeedAgent tool surface:
 - `seed_agent_plan(...)`
 - `seed_agent_policy_check(...)`
 - `seed_agent_artifacts_download(...)`
+- `seed_agent_task_catalog(...)`
+- `seed_agent_task_begin(...)`
+- `seed_agent_task_reply(...)`
+- `seed_agent_task_execute(...)`
+- `seed_agent_task_status(...)`
 
 Compatibility note (one milestone): legacy `seedagent_*` aliases are still
 served but marked deprecated in responses.
@@ -140,4 +145,11 @@ export SEED_MCP_CLIENT_MODE=http
 export SEED_MCP_URL=http://127.0.0.1:8000/mcp
 export SEED_MCP_TOKEN=your-seedops-token
 python serve_seedagent_http.py
+```
+
+Task-engine CLI entrypoint:
+
+```bash
+./scripts/seed-codex mission list
+./scripts/seed-codex mission start --task TS_B00_BGP_FLAP_ROOTCAUSE --objective "Locate flap root cause" --attach-output-dir examples/internet/B00_mini_internet/output
 ```

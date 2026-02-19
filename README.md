@@ -127,17 +127,23 @@ python main.py 'get_topology_summary()'
 
 ## SeedAgent MCP API surface
 
-`serve_seedagent_http.py` exposes four high-level tools:
+`serve_seedagent_http.py` exposes two high-level API groups:
 
 - `seed_agent_run(...)`
 - `seed_agent_plan(...)`
 - `seed_agent_policy_check(...)`
 - `seed_agent_artifacts_download(...)`
+- `seed_agent_task_catalog(...)`
+- `seed_agent_task_begin(...)`
+- `seed_agent_task_reply(...)`
+- `seed_agent_task_execute(...)`
+- `seed_agent_task_status(...)`
 
 Response statuses are machine-routable:
 
 - `ok`
 - `needs_input`
+- `awaiting_confirmation`
 - `blocked`
 - `upstream_error`
 - `timeout`
@@ -165,6 +171,7 @@ Unified entrypoint (`scripts/seed-codex`) supports:
 - `up`: start SeedOps + SeedAgent + render project config
 - `ui`: run `codex --profile seed_codex_ops` with project-scoped `CODEX_HOME`
 - `status` / `logs` / `down`: daily ops lifecycle
+- `mission`: task-engine workflow (`list/start/reply/execute/status`)
 
 Compatibility window (one milestone):
 

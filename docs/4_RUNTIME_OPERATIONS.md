@@ -129,6 +129,11 @@ Tools exposed by SeedAgent MCP:
 - `seed_agent_plan`
 - `seed_agent_policy_check`
 - `seed_agent_artifacts_download`
+- `seed_agent_task_catalog`
+- `seed_agent_task_begin`
+- `seed_agent_task_reply`
+- `seed_agent_task_execute`
+- `seed_agent_task_status`
 
 Compatibility note (one milestone): legacy `seedagent_*` aliases are still
 available but deprecated.
@@ -147,6 +152,7 @@ Unified lifecycle commands:
 ```bash
 ./scripts/seed-codex status
 ./scripts/seed-codex ui
+./scripts/seed-codex mission list
 ./scripts/seed-codex down
 ```
 

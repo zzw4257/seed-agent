@@ -36,7 +36,15 @@ class SeedAgentAPI:
         out = self.client.call_tool(tool_name, arguments)
         data = _parse_json(out)
         status = str(data.get("status") or "")
-        if status and status not in {"ok", "needs_input", "blocked", "timeout", "upstream_error", "error"}:
+        if status and status not in {
+            "ok",
+            "needs_input",
+            "awaiting_confirmation",
+            "blocked",
+            "timeout",
+            "upstream_error",
+            "error",
+        }:
             raise SeedAgentApiError(f"Invalid SeedAgent status: {status}")
         return data
 
@@ -97,6 +105,72 @@ class SeedAgentAPI:
             "chunk_bytes": int(chunk_bytes),
         }
         return self.call_json("seed_agent_artifacts_download", args)
+
+    def seed_agent_task_catalog(self, track: str = "all", baseline: str = "all") -> Dict[str, Any]:
+        return self.call_json(
+            "seed_agent_task_catalog",
+            {
+                "track": track,
+                "baseline": baseline,
+            },
+        )
+
+    def seed_agent_task_begin(
+        self,
+        task_id: str,
+        objective: str,
+        workspace_name: str = "lab1",
+        attach_output_dir: str | None = None,
+        attach_name_regex: str | None = None,
+        context_json: str = "{}",
+    ) -> Dict[str, Any]:
+        return self.call_json(
+            "seed_agent_task_begin",
+            {
+                "task_id": task_id,
+                "objective": objective,
+                "workspace_name": workspace_name,
+                "attach_output_dir": attach_output_dir,
+                "attach_name_regex": attach_name_regex,
+                "context_json": context_json,
+            },
+        )
+
+    def seed_agent_task_reply(self, session_id: str, answers_json: str) -> Dict[str, Any]:
+        return self.call_json(
+            "seed_agent_task_reply",
+            {
+                "session_id": session_id,
+                "answers_json": answers_json,
+            },
+        )
+
+    def seed_agent_task_execute(
+        self,
+        session_id: str,
+        approval_token: str | None = None,
+        follow_job: bool = True,
+        download_artifacts: bool = False,
+        artifacts_dir: str = "./seedops_artifacts",
+    ) -> Dict[str, Any]:
+        return self.call_json(
+            "seed_agent_task_execute",
+            {
+                "session_id": session_id,
+                "approval_token": approval_token,
+                "follow_job": bool(follow_job),
+                "download_artifacts": bool(download_artifacts),
+                "artifacts_dir": artifacts_dir,
+            },
+        )
+
+    def seed_agent_task_status(self, session_id: str) -> Dict[str, Any]:
+        return self.call_json(
+            "seed_agent_task_status",
+            {
+                "session_id": session_id,
+            },
+        )
 
     def seedagent_policy_check(self, command: str, policy_profile: str = "read_only") -> Dict[str, Any]:
         warnings.warn(

@@ -6,6 +6,7 @@ import uuid
 from typing import Any, Callable
 
 from mcp_client.seedops_api import SeedOpsAPI, SeedOpsError
+from task_engine.orchestrator import TaskOrchestrator
 
 from .models import ArtifactsDownloadResponse, CompiledPlanResponse, OpsRunResponse, PolicyCheckResponse, WorkspacePlan
 from .planner_fallback import compile_fallback_plan
@@ -48,6 +49,7 @@ class SeedAgentService:
         self._llm_planner = llm_planner
         self._fallback_planner = fallback_planner
         self._sleep = sleep_fn
+        self._task_orchestrator: TaskOrchestrator | None = None
 
     def _response_meta(self, *, canonical_tool: str, invoked_tool: str | None = None) -> dict[str, Any]:
         invoked = str(invoked_tool or canonical_tool)
@@ -57,6 +59,29 @@ class SeedAgentService:
             "deprecated_alias_used": alias_used,
             "deprecations": [self._DEPRECATION_NOTICE] if alias_used else [],
         }
+
+    def _task_error_payload(self, *, canonical_tool: str, invoked_tool: str | None, error: Exception) -> dict[str, Any]:
+        response_meta = self._response_meta(canonical_tool=canonical_tool, invoked_tool=invoked_tool)
+        return {
+            "request_id": str(uuid.uuid4()),
+            "status": "error",
+            "warnings": [],
+            "errors": [str(error)],
+            "api_version": "seed_agent.v2",
+            "service_surface": "seed_agent_mcp",
+            "agent_core": "seed-agent",
+            **response_meta,
+            "session": None,
+            "questions": [],
+            "proposed_plan": {},
+            "execution": {},
+            "report_summary": {},
+        }
+
+    def _get_task_orchestrator(self) -> TaskOrchestrator:
+        if self._task_orchestrator is None:
+            self._task_orchestrator = TaskOrchestrator(run_ops_callable=self.run_ops)
+        return self._task_orchestrator
 
     def _build_fallback_plan(
         self,
@@ -529,6 +554,138 @@ class SeedAgentService:
                 downloaded=[],
             )
             return payload.model_dump()
+
+    def task_catalog(
+        self,
+        *,
+        track: str = "all",
+        baseline: str = "all",
+        invoked_tool: str | None = None,
+    ) -> dict[str, Any]:
+        try:
+            response_meta = self._response_meta(
+                canonical_tool="seed_agent_task_catalog",
+                invoked_tool=invoked_tool,
+            )
+            return self._get_task_orchestrator().task_catalog(
+                track=track,
+                baseline=baseline,
+                response_meta=response_meta,
+            )
+        except Exception as exc:
+            return self._task_error_payload(
+                canonical_tool="seed_agent_task_catalog",
+                invoked_tool=invoked_tool,
+                error=exc,
+            )
+
+    def task_begin(
+        self,
+        *,
+        task_id: str,
+        objective: str,
+        workspace_name: str = "lab1",
+        attach_output_dir: str | None = None,
+        attach_name_regex: str | None = None,
+        context_json: str = "{}",
+        invoked_tool: str | None = None,
+    ) -> dict[str, Any]:
+        try:
+            response_meta = self._response_meta(
+                canonical_tool="seed_agent_task_begin",
+                invoked_tool=invoked_tool,
+            )
+            return self._get_task_orchestrator().task_begin(
+                task_id=task_id,
+                objective=objective,
+                workspace_name=workspace_name,
+                attach_output_dir=attach_output_dir,
+                attach_name_regex=attach_name_regex,
+                context_json=context_json,
+                response_meta=response_meta,
+            )
+        except Exception as exc:
+            return self._task_error_payload(
+                canonical_tool="seed_agent_task_begin",
+                invoked_tool=invoked_tool,
+                error=exc,
+            )
+
+    def task_reply(
+        self,
+        *,
+        session_id: str,
+        answers_json: str,
+        invoked_tool: str | None = None,
+    ) -> dict[str, Any]:
+        try:
+            response_meta = self._response_meta(
+                canonical_tool="seed_agent_task_reply",
+                invoked_tool=invoked_tool,
+            )
+            return self._get_task_orchestrator().task_reply(
+                session_id=session_id,
+                answers_json=answers_json,
+                response_meta=response_meta,
+            )
+        except Exception as exc:
+            return self._task_error_payload(
+                canonical_tool="seed_agent_task_reply",
+                invoked_tool=invoked_tool,
+                error=exc,
+            )
+
+    def task_execute(
+        self,
+        *,
+        session_id: str,
+        approval_token: str | None = None,
+        follow_job: bool = True,
+        download_artifacts: bool = False,
+        artifacts_dir: str = "./seedops_artifacts",
+        invoked_tool: str | None = None,
+    ) -> dict[str, Any]:
+        try:
+            response_meta = self._response_meta(
+                canonical_tool="seed_agent_task_execute",
+                invoked_tool=invoked_tool,
+            )
+            return self._get_task_orchestrator().task_execute(
+                session_id=session_id,
+                approval_token=approval_token,
+                follow_job=follow_job,
+                download_artifacts=download_artifacts,
+                artifacts_dir=artifacts_dir,
+                response_meta=response_meta,
+            )
+        except Exception as exc:
+            return self._task_error_payload(
+                canonical_tool="seed_agent_task_execute",
+                invoked_tool=invoked_tool,
+                error=exc,
+            )
+
+    def task_status(
+        self,
+        *,
+        session_id: str,
+        invoked_tool: str | None = None,
+    ) -> dict[str, Any]:
+        try:
+            response_meta = self._response_meta(
+                canonical_tool="seed_agent_task_status",
+                invoked_tool=invoked_tool,
+            )
+            return self._get_task_orchestrator().task_status(
+                session_id=session_id,
+                response_meta=response_meta,
+            )
+        except Exception as exc:
+            return self._task_error_payload(
+                canonical_tool="seed_agent_task_status",
+                invoked_tool=invoked_tool,
+                error=exc,
+            )
 
     def _ensure_workspace(self, api: SeedOpsAPI, workspace_name: str) -> str:
         rows = api.workspace_list().get("workspaces", []) or []

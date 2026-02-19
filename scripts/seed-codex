@@ -3,7 +3,31 @@ set -euo pipefail
 
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 SEED_AGENT_DIR="$(cd "${SCRIPT_DIR}/.." && pwd)"
-SEED_EMAIL_DIR="${SEED_EMAIL_DIR:-$(cd "${SEED_AGENT_DIR}/../seed-email-service" && pwd)}"
+
+detect_seed_email_dir() {
+  if [[ -n "${SEED_EMAIL_DIR:-}" ]]; then
+    echo "${SEED_EMAIL_DIR}"
+    return 0
+  fi
+
+  local candidates=(
+    "${SEED_AGENT_DIR}/../seed-email-service"
+    "${SEED_AGENT_DIR}/../../"
+    "${SEED_AGENT_DIR}/../"
+  )
+  local candidate
+  for candidate in "${candidates[@]}"; do
+    if [[ -d "${candidate}/mcp-server" && -f "${candidate}/README.md" ]]; then
+      cd "${candidate}" && pwd
+      return 0
+    fi
+  done
+
+  echo "[seed-codex] ERROR: failed to detect seed-email-service root; set SEED_EMAIL_DIR explicitly." >&2
+  return 1
+}
+
+SEED_EMAIL_DIR="$(detect_seed_email_dir)"
 SEEDOPS_DIR="${SEED_EMAIL_DIR}/mcp-server"
 
 LOG_DIR="${SEED_BOOTSTRAP_LOG_DIR:-${SEED_AGENT_DIR}/.run_logs}"
@@ -42,6 +66,7 @@ Commands:
   status             Show service status, endpoints, and config location
   logs [target]      Show recent logs (target: seedops|seedagent|all)
   ui [codex args]    Ensure services are up, then launch Codex TUI with seed profile
+  mission <subcmd>   Run Seed-Agent mission tasks (list/start/reply/execute/status)
   help               Show this help
 
 Environment:
@@ -361,6 +386,305 @@ cmd_ui() {
 }
 
 
+_mission_bool() {
+  local value="${1:-on}"
+  case "$value" in
+    on|true|1|yes) echo "true" ;;
+    off|false|0|no) echo "false" ;;
+    *)
+      echo "[seed-codex] ERROR: invalid boolean value '${value}', use on|off" >&2
+      return 1
+      ;;
+  esac
+}
+
+
+_call_seedagent_api() {
+  local method="$1"
+  local kwargs_json="$2"
+  python - "$SEED_AGENT_DIR" "$SEED_AGENT_MCP_URL" "$SEED_AGENT_MCP_TOKEN" "$method" "$kwargs_json" <<'PY'
+import asyncio
+import json
+import os
+import sys
+
+seed_agent_dir = os.path.abspath(sys.argv[1])
+url = sys.argv[2]
+token = sys.argv[3]
+method = sys.argv[4]
+kwargs_json = sys.argv[5]
+
+if seed_agent_dir not in sys.path:
+    sys.path.insert(0, seed_agent_dir)
+
+method_to_tool = {
+    "seed_agent_task_catalog": "seed_agent_task_catalog",
+    "seed_agent_task_begin": "seed_agent_task_begin",
+    "seed_agent_task_reply": "seed_agent_task_reply",
+    "seed_agent_task_execute": "seed_agent_task_execute",
+    "seed_agent_task_status": "seed_agent_task_status",
+}
+
+tool_name = method_to_tool.get(method)
+if not tool_name:
+    print(json.dumps({"status": "error", "errors": [f"unsupported method: {method}"]}, ensure_ascii=False))
+    raise SystemExit(2)
+
+try:
+    kwargs = json.loads(kwargs_json or "{}")
+except Exception as exc:
+    print(json.dumps({"status": "error", "errors": [f"invalid kwargs_json: {exc}"]}, ensure_ascii=False))
+    raise SystemExit(2)
+
+async def _call_tool():
+    from mcp.client.session_group import ClientSessionGroup, StreamableHttpParameters
+
+    headers = {}
+    if token:
+        headers["Authorization"] = f"Bearer {token}"
+    params = StreamableHttpParameters(url=url, headers=headers)
+    async with ClientSessionGroup() as group:
+        await group.connect_to_server(params)
+        result = await group.call_tool(tool_name, arguments=kwargs)
+    text_chunks = []
+    for item in getattr(result, "content", []) or []:
+        if getattr(item, "type", "") == "text":
+            text_chunks.append(getattr(item, "text", ""))
+    if not text_chunks:
+        raise RuntimeError("MCP tool returned no text payload")
+    return "\n".join(text_chunks).strip()
+
+try:
+    raw = asyncio.run(_call_tool())
+    result = json.loads(raw)
+    print(json.dumps(result, indent=2, ensure_ascii=False))
+except Exception as exc:
+    print(json.dumps({"status": "error", "errors": [str(exc)]}, ensure_ascii=False))
+    raise SystemExit(1)
+PY
+}
+
+
+cmd_mission_usage() {
+  cat <<EOF
+Usage: scripts/seed-codex mission <subcommand> [args]
+
+Subcommands:
+  list [--track all|security|troubleshooting|research] [--baseline all|B00|B29]
+  start --task <task_id> --objective <text> [--workspace-name lab1] [--attach-output-dir <path>] [--attach-name-regex <regex>] [--context-json <json>]
+  reply --session <session_id> --answers <json-object>
+  execute --session <session_id> [--approve YES_RUN_DYNAMIC_FAULTS] [--follow-job on|off] [--download-artifacts on|off] [--artifacts-dir <path>]
+  status --session <session_id>
+EOF
+}
+
+
+cmd_mission_list() {
+  local track="all"
+  local baseline="all"
+  while [[ $# -gt 0 ]]; do
+    case "$1" in
+      --track) track="${2:-all}"; shift 2 ;;
+      --baseline) baseline="${2:-all}"; shift 2 ;;
+      -h|--help) cmd_mission_usage; return 0 ;;
+      *)
+        echo "[seed-codex] ERROR: unknown mission list arg: $1" >&2
+        return 1
+        ;;
+    esac
+  done
+  _call_seedagent_api "seed_agent_task_catalog" "{\"track\":\"${track}\",\"baseline\":\"${baseline}\"}"
+}
+
+
+cmd_mission_start() {
+  local task_id=""
+  local objective=""
+  local workspace_name="lab1"
+  local attach_output_dir=""
+  local attach_name_regex=""
+  local context_json="{}"
+  while [[ $# -gt 0 ]]; do
+    case "$1" in
+      --task) task_id="${2:-}"; shift 2 ;;
+      --objective) objective="${2:-}"; shift 2 ;;
+      --workspace-name) workspace_name="${2:-lab1}"; shift 2 ;;
+      --attach-output-dir) attach_output_dir="${2:-}"; shift 2 ;;
+      --attach-name-regex) attach_name_regex="${2:-}"; shift 2 ;;
+      --context-json)
+        context_json="${2:-}"
+        if [[ -z "${context_json}" ]]; then
+          context_json="{}"
+        fi
+        shift 2
+        ;;
+      -h|--help) cmd_mission_usage; return 0 ;;
+      *)
+        echo "[seed-codex] ERROR: unknown mission start arg: $1" >&2
+        return 1
+        ;;
+    esac
+  done
+  if [[ -z "$task_id" || -z "$objective" ]]; then
+    echo "[seed-codex] ERROR: --task and --objective are required" >&2
+    return 1
+  fi
+  if [[ -n "$attach_output_dir" ]]; then
+    attach_output_dir="$(python - "$attach_output_dir" <<'PY'
+import os
+import sys
+print(os.path.abspath(os.path.expanduser(sys.argv[1])))
+PY
+)"
+  fi
+  local kwargs_json
+  kwargs_json="$(python - "$task_id" "$objective" "$workspace_name" "$attach_output_dir" "$attach_name_regex" "$context_json" <<'PY'
+import json
+import sys
+
+task_id, objective, workspace_name, attach_output_dir, attach_name_regex, context_json = sys.argv[1:7]
+payload = {
+    "task_id": task_id,
+    "objective": objective,
+    "workspace_name": workspace_name,
+    "attach_output_dir": attach_output_dir or None,
+    "attach_name_regex": attach_name_regex or None,
+    "context_json": context_json or "{}",
+}
+print(json.dumps(payload, ensure_ascii=False))
+PY
+)"
+  _call_seedagent_api "seed_agent_task_begin" "$kwargs_json"
+}
+
+
+cmd_mission_reply() {
+  local session_id=""
+  local answers_json=""
+  while [[ $# -gt 0 ]]; do
+    case "$1" in
+      --session) session_id="${2:-}"; shift 2 ;;
+      --answers) answers_json="${2:-}"; shift 2 ;;
+      -h|--help) cmd_mission_usage; return 0 ;;
+      *)
+        echo "[seed-codex] ERROR: unknown mission reply arg: $1" >&2
+        return 1
+        ;;
+    esac
+  done
+  if [[ -z "$session_id" || -z "$answers_json" ]]; then
+    echo "[seed-codex] ERROR: --session and --answers are required" >&2
+    return 1
+  fi
+  local kwargs_json
+  kwargs_json="$(python - "$session_id" "$answers_json" <<'PY'
+import json
+import sys
+
+session_id, answers_json = sys.argv[1:3]
+payload = {
+    "session_id": session_id,
+    "answers_json": answers_json,
+}
+print(json.dumps(payload, ensure_ascii=False))
+PY
+)"
+  _call_seedagent_api "seed_agent_task_reply" "$kwargs_json"
+}
+
+
+cmd_mission_execute() {
+  local session_id=""
+  local approval_token=""
+  local follow_job="on"
+  local download_artifacts="off"
+  local artifacts_dir="./seedops_artifacts"
+  while [[ $# -gt 0 ]]; do
+    case "$1" in
+      --session) session_id="${2:-}"; shift 2 ;;
+      --approve) approval_token="${2:-}"; shift 2 ;;
+      --follow-job) follow_job="${2:-on}"; shift 2 ;;
+      --download-artifacts) download_artifacts="${2:-off}"; shift 2 ;;
+      --artifacts-dir) artifacts_dir="${2:-./seedops_artifacts}"; shift 2 ;;
+      -h|--help) cmd_mission_usage; return 0 ;;
+      *)
+        echo "[seed-codex] ERROR: unknown mission execute arg: $1" >&2
+        return 1
+        ;;
+    esac
+  done
+  if [[ -z "$session_id" ]]; then
+    echo "[seed-codex] ERROR: --session is required" >&2
+    return 1
+  fi
+
+  local follow_job_bool download_artifacts_bool
+  follow_job_bool="$(_mission_bool "$follow_job")"
+  download_artifacts_bool="$(_mission_bool "$download_artifacts")"
+
+  local kwargs_json
+  kwargs_json="$(python - "$session_id" "$approval_token" "$follow_job_bool" "$download_artifacts_bool" "$artifacts_dir" <<'PY'
+import json
+import sys
+
+session_id, approval_token, follow_job, download_artifacts, artifacts_dir = sys.argv[1:6]
+payload = {
+    "session_id": session_id,
+    "approval_token": approval_token or None,
+    "follow_job": follow_job == "true",
+    "download_artifacts": download_artifacts == "true",
+    "artifacts_dir": artifacts_dir,
+}
+print(json.dumps(payload, ensure_ascii=False))
+PY
+)"
+  _call_seedagent_api "seed_agent_task_execute" "$kwargs_json"
+}
+
+
+cmd_mission_status() {
+  local session_id=""
+  while [[ $# -gt 0 ]]; do
+    case "$1" in
+      --session) session_id="${2:-}"; shift 2 ;;
+      -h|--help) cmd_mission_usage; return 0 ;;
+      *)
+        echo "[seed-codex] ERROR: unknown mission status arg: $1" >&2
+        return 1
+        ;;
+    esac
+  done
+  if [[ -z "$session_id" ]]; then
+    echo "[seed-codex] ERROR: --session is required" >&2
+    return 1
+  fi
+  _call_seedagent_api "seed_agent_task_status" "{\"session_id\":\"${session_id}\"}"
+}
+
+
+cmd_mission() {
+  require_cmd python
+  : "${SEED_AGENT_MCP_TOKEN:?SEED_AGENT_MCP_TOKEN is required}"
+  local sub="${1:-help}"
+  if [[ $# -gt 0 ]]; then
+    shift
+  fi
+  case "$sub" in
+    list) cmd_mission_list "$@" ;;
+    start) cmd_mission_start "$@" ;;
+    reply) cmd_mission_reply "$@" ;;
+    execute) cmd_mission_execute "$@" ;;
+    status) cmd_mission_status "$@" ;;
+    help|-h|--help) cmd_mission_usage ;;
+    *)
+      echo "[seed-codex] ERROR: unknown mission subcommand: ${sub}" >&2
+      cmd_mission_usage
+      return 1
+      ;;
+  esac
+}
+
+
 main() {
   local cmd="${1:-help}"
   if [[ "$#" -gt 0 ]]; then
@@ -386,6 +710,9 @@ main() {
       ;;
     ui)
       cmd_ui "$@"
+      ;;
+    mission)
+      cmd_mission "$@"
       ;;
     help|-h|--help)
       usage

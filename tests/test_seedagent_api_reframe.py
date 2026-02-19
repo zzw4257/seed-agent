@@ -44,6 +44,11 @@ def test_canonical_tools_registered():
         assert "seed_agent_plan" in names
         assert "seed_agent_policy_check" in names
         assert "seed_agent_artifacts_download" in names
+        assert "seed_agent_task_catalog" in names
+        assert "seed_agent_task_begin" in names
+        assert "seed_agent_task_reply" in names
+        assert "seed_agent_task_execute" in names
+        assert "seed_agent_task_status" in names
         assert "seedagent_ops" in names
         assert "seedagent_compile_playbook" in names
         assert "seedagent_policy_check" in names
@@ -90,6 +95,11 @@ def test_sdk_canonical_methods_map_to_canonical_tools():
     api.seed_agent_plan("summarize bgp")
     api.seed_agent_run("summarize bgp")
     api.seed_agent_artifacts_download("job1")
+    api.seed_agent_task_catalog()
+    api.seed_agent_task_begin(task_id="T1", objective="demo")
+    api.seed_agent_task_reply(session_id="s1", answers_json='{"k":"v"}')
+    api.seed_agent_task_execute(session_id="s1")
+    api.seed_agent_task_status(session_id="s1")
 
     called = [name for name, _ in fake.calls]
     assert called == [
@@ -97,6 +107,11 @@ def test_sdk_canonical_methods_map_to_canonical_tools():
         "seed_agent_plan",
         "seed_agent_run",
         "seed_agent_artifacts_download",
+        "seed_agent_task_catalog",
+        "seed_agent_task_begin",
+        "seed_agent_task_reply",
+        "seed_agent_task_execute",
+        "seed_agent_task_status",
     ]
 
 
