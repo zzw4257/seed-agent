@@ -30,7 +30,7 @@ seed-agent (this repo)
   - seedagent_mcp/* (planner + policy + orchestration)
         |
         v
-seed-email-service/mcp-server (SeedOps)
+SEED repo/mcp-server (SeedOps)
   - workspaces / inventory / selectors
   - playbooks / jobs / artifacts
         |
@@ -68,7 +68,7 @@ At minimum, prepare:
 
 The unified launcher:
 
-- starts `seed-email-service/mcp-server/serve_http.py`
+- starts `mcp-server/serve_http.py` in the SEED repo root
 - starts `serve_seedagent_http.py`
 - generates project-scoped Codex config under `CODEX_HOME` (default `./.codex-seed-agent`)
 - explicitly forbids global `~/.codex/config.toml`
@@ -84,6 +84,90 @@ Useful subcommands:
 - `./scripts/seed-codex status`
 - `./scripts/seed-codex logs seedagent`
 - `./scripts/seed-codex down`
+
+---
+
+## Production Usage (no showcase flow)
+
+This is the normal daily workflow for operating real running labs.
+
+### 1) Prepare env
+
+```bash
+export SEED_REPO_ROOT=/path/to/your/seed-repo
+
+# Required auth
+export SEED_MCP_TOKEN=your-seedops-token
+export SEED_AGENT_MCP_TOKEN=your-seedagent-token
+
+# LLM configuration (both styles are accepted)
+export LLM_BASE_URL=https://your-openai-compatible-endpoint/v1
+export LLM_API_KEY=your-llm-key
+export LLM_MODEL=gpt-5.2
+
+# Equivalent standard names also work:
+# export OPENAI_API_BASE=...
+# export OPENAI_API_KEY=...
+```
+
+### 2) Ensure target network is running
+
+```bash
+cd "${SEED_REPO_ROOT}"
+docker-compose -f mcp-server/output_e2e_demo/docker-compose.yml up -d
+```
+
+### 3) Start SeedOps + SeedAgent MCP servers
+
+```bash
+cd "${SEED_REPO_ROOT}/subrepos/seed-agent"
+./scripts/seed-codex up
+./scripts/seed-codex status
+```
+
+### 4) Maintenance/operations via natural language
+
+```bash
+export SEED_MCP_CLIENT_MODE=http
+export SEED_MCP_URL=http://127.0.0.1:8000/mcp
+python main.py "Attach to ${SEED_REPO_ROOT}/mcp-server/output_e2e_demo and refresh inventory, summarize BGP and key logs"
+```
+
+### 5) Controlled experiment with confirmation gate
+
+```bash
+cd "${SEED_REPO_ROOT}"
+export SEED_AGENT_MCP_URL=http://127.0.0.1:8100/mcp
+export SEED_AGENT_MCP_TOKEN=your-seedagent-token
+
+examples/agent-missions/run_task_demo.sh \
+  --task RS_B29_FAULT_IMPACT_ABLATION \
+  --objective "Run controlled packet loss ablation and rollback" \
+  --attach-output-dir examples/internet/B29_email_dns/output \
+  --risk on \
+  --confirm-token YES_RUN_DYNAMIC_FAULTS
+```
+
+### 6) Stop services
+
+```bash
+cd "${SEED_REPO_ROOT}/subrepos/seed-agent"
+./scripts/seed-codex down
+```
+
+### 7) Minimal recovery for old Docker leftovers
+
+`Pool overlaps`:
+
+```bash
+docker network rm \
+  b29_output_net_151_net0 \
+  b29_output_net_152_net0 \
+  output_e2e_demo_net_150_net0 \
+  red_blue_demo_net_100_link_web100_r100
+```
+
+`container name ... is already in use`: remove the conflicting old container(s), then rerun `docker-compose up -d`.
 
 ---
 
@@ -222,7 +306,7 @@ seed-agent/
 
 Cross-repo reference:
 
-- SeedOps server manual: `../seed-email-service/docs/user_manual/mcp_seedops.md`
+- SeedOps server manual: `../../docs/user_manual/mcp_seedops.md`
 
 ---
 
