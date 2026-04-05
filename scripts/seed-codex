@@ -64,17 +64,28 @@ Commands:
   down               Stop SeedAgent + SeedOps MCP servers
   restart            Restart both MCP servers
   status             Show service status, endpoints, and config location
+  context            Print runtime-aware context snapshot (services + active compose dirs)
+  chat [codex args]  Interactive Codex session (alias of ui, recommended default)
+  exec "<prompt>"    Non-interactive Codex run with explicit model/sandbox/approval controls
+  plan "<request>"   Compile plan from natural-language request (CLI-callable)
+  run "<request>"    Execute natural-language request with sensible defaults
+  probe-context      Verify attached-runtime environment awareness through Codex exec
+  audit-runtime      Emit a source-backed tool/API audit from repository code
+  verify             Run closed-loop capability verification (policy gate + plan + run)
+  inspect            Show the active seed-codex prompt / MCP / skill / plugin surfaces
   logs [target]      Show recent logs (target: seedops|seedagent|all)
   ui [codex args]    Ensure services are up, then launch Codex TUI with seed profile
   mission <subcmd>   Run Seed-Agent mission tasks (list/start/reply/execute/status)
   help               Show this help
 
 Environment:
-  SEED_MCP_TOKEN            Required for up/ui (SeedOps MCP token)
-  SEED_AGENT_MCP_TOKEN      Required for up/ui (SeedAgent MCP token)
+  SEED_MCP_TOKEN            Optional. Default: seed-local-token
+  SEED_AGENT_MCP_TOKEN      Optional. Default: seed-local-token
+  SEED_CODEX_BIN            Optional. Explicit codex binary for ui command
   CODEX_HOME                Optional. Default: ./.codex-seed-agent (repo-scoped)
   SEED_EMAIL_DIR            Optional. Default: ../seed-email-service
   SEED_BOOTSTRAP_LOG_DIR    Optional. Default: ./.run_logs
+  SEED_CONTEXT_SCAN_LIMIT   Optional. Max compose dirs scanned for context (default: 80)
 
 Safety:
   Global ~/.codex is forbidden for this project.
@@ -86,7 +97,7 @@ canonical_path() {
   python - "$1" <<'PY'
 import os
 import sys
-print(os.path.abspath(sys.argv[1]))
+print(os.path.abspath(os.path.expanduser(sys.argv[1])))
 PY
 }
 
@@ -122,9 +133,49 @@ require_cmd() {
 }
 
 
+detect_codex_cmd() {
+  local candidate=""
+  local configured="${SEED_CODEX_BIN:-}"
+
+  if [[ -n "$configured" ]]; then
+    candidate="$(canonical_path "$configured")"
+    if [[ -x "$candidate" ]]; then
+      printf '%s\n' "$candidate"
+      return 0
+    fi
+    echo "[seed-codex] ERROR: SEED_CODEX_BIN is not executable: ${candidate}" >&2
+    return 1
+  fi
+
+  if command -v codex >/dev/null 2>&1; then
+    command -v codex
+    return 0
+  fi
+
+  candidate="$(
+    {
+      compgen -G "${HOME}/.vscode-server/extensions/openai.chatgpt-*/bin/*/codex" || true
+      compgen -G "${HOME}/.vscode/extensions/openai.chatgpt-*/bin/*/codex" || true
+    } | sort -V | tail -n 1
+  )"
+  if [[ -n "$candidate" && -x "$candidate" ]]; then
+    printf '%s\n' "$candidate"
+    return 0
+  fi
+
+  cat >&2 <<'EOF'
+[seed-codex] ERROR: failed to find codex binary.
+Set SEED_CODEX_BIN=/absolute/path/to/codex or add codex to PATH.
+EOF
+  return 1
+}
+
+
 require_tokens() {
-  : "${SEED_MCP_TOKEN:?SEED_MCP_TOKEN is required}"
-  : "${SEED_AGENT_MCP_TOKEN:?SEED_AGENT_MCP_TOKEN is required}"
+  SEED_MCP_TOKEN="${SEED_MCP_TOKEN:-seed-local-token}"
+  SEED_AGENT_MCP_TOKEN="${SEED_AGENT_MCP_TOKEN:-seed-local-token}"
+  export SEED_MCP_TOKEN
+  export SEED_AGENT_MCP_TOKEN
 }
 
 
@@ -173,6 +224,12 @@ PY
 }
 
 
+is_http_ready_code() {
+  local code="$1"
+  [[ -n "${code}" && "${code}" != "000" ]]
+}
+
+
 wait_http() {
   local label="$1"
   local url="$2"
@@ -193,6 +250,16 @@ wait_http() {
 }
 
 
+spawn_detached() {
+  local pid_file="$1"
+  local log_file="$2"
+  shift 2
+
+  nohup "$@" </dev/null >>"$log_file" 2>&1 &
+  echo $! >"$pid_file"
+}
+
+
 start_seedops() {
   mkdir -p "$LOG_DIR"
   local pid
@@ -201,17 +268,28 @@ start_seedops() {
     return 0
   fi
 
+  local existing_code
+  existing_code="$(http_code "$SEED_MCP_URL")"
+  if is_http_ready_code "$existing_code"; then
+    rm -f "$SEEDOPS_PID_FILE"
+    echo "[seed-codex] SeedOps already reachable (${SEED_MCP_URL}, code=${existing_code}); leaving external service in place"
+    return 0
+  fi
+
   rm -f "$SEEDOPS_PID_FILE"
   echo "[seed-codex] Starting SeedOps MCP at ${SEED_MCP_URL}"
   (
     cd "$SEEDOPS_DIR"
-    FASTMCP_HOST="$SEED_MCP_HOST" \
-    FASTMCP_PORT="$SEED_MCP_PORT" \
-    FASTMCP_STREAMABLE_HTTP_PATH="$SEED_MCP_PATH" \
-    SEED_MCP_TOKEN="$SEED_MCP_TOKEN" \
-    SEED_MCP_PUBLIC_URL="http://${SEED_MCP_HOST}:${SEED_MCP_PORT}" \
-    python serve_http.py >>"$SEEDOPS_LOG_FILE" 2>&1 &
-    echo $! >"$SEEDOPS_PID_FILE"
+    spawn_detached \
+      "$SEEDOPS_PID_FILE" \
+      "$SEEDOPS_LOG_FILE" \
+      env \
+      FASTMCP_HOST="$SEED_MCP_HOST" \
+      FASTMCP_PORT="$SEED_MCP_PORT" \
+      FASTMCP_STREAMABLE_HTTP_PATH="$SEED_MCP_PATH" \
+      SEED_MCP_TOKEN="$SEED_MCP_TOKEN" \
+      SEED_MCP_PUBLIC_URL="http://${SEED_MCP_HOST}:${SEED_MCP_PORT}" \
+      python serve_http.py
   )
 
   wait_http "SeedOps MCP" "$SEED_MCP_URL" 25 || {
@@ -229,20 +307,31 @@ start_seedagent() {
     return 0
   fi
 
+  local existing_code
+  existing_code="$(http_code "$SEED_AGENT_MCP_URL")"
+  if is_http_ready_code "$existing_code"; then
+    rm -f "$SEEDAGENT_PID_FILE"
+    echo "[seed-codex] SeedAgent already reachable (${SEED_AGENT_MCP_URL}, code=${existing_code}); leaving external service in place"
+    return 0
+  fi
+
   rm -f "$SEEDAGENT_PID_FILE"
   echo "[seed-codex] Starting SeedAgent MCP at ${SEED_AGENT_MCP_URL}"
   (
     cd "$SEED_AGENT_DIR"
-    SEED_AGENT_MCP_TOKEN="$SEED_AGENT_MCP_TOKEN" \
-    SEED_AGENT_MCP_HOST="$SEED_AGENT_MCP_HOST" \
-    SEED_AGENT_MCP_PORT="$SEED_AGENT_MCP_PORT" \
-    SEED_AGENT_MCP_PATH="$SEED_AGENT_MCP_PATH" \
-    SEED_AGENT_MCP_PUBLIC_URL="$SEED_AGENT_MCP_PUBLIC_URL" \
-    SEED_MCP_CLIENT_MODE="http" \
-    SEED_MCP_URL="$SEED_MCP_URL" \
-    SEED_MCP_TOKEN="$SEED_MCP_TOKEN" \
-    python serve_seedagent_http.py >>"$SEEDAGENT_LOG_FILE" 2>&1 &
-    echo $! >"$SEEDAGENT_PID_FILE"
+    spawn_detached \
+      "$SEEDAGENT_PID_FILE" \
+      "$SEEDAGENT_LOG_FILE" \
+      env \
+      SEED_AGENT_MCP_TOKEN="$SEED_AGENT_MCP_TOKEN" \
+      SEED_AGENT_MCP_HOST="$SEED_AGENT_MCP_HOST" \
+      SEED_AGENT_MCP_PORT="$SEED_AGENT_MCP_PORT" \
+      SEED_AGENT_MCP_PATH="$SEED_AGENT_MCP_PATH" \
+      SEED_AGENT_MCP_PUBLIC_URL="$SEED_AGENT_MCP_PUBLIC_URL" \
+      SEED_MCP_CLIENT_MODE="http" \
+      SEED_MCP_URL="$SEED_MCP_URL" \
+      SEED_MCP_TOKEN="$SEED_MCP_TOKEN" \
+      python serve_seedagent_http.py
   )
 
   wait_http "SeedAgent MCP" "$SEED_AGENT_MCP_URL" 25 || {
@@ -304,17 +393,211 @@ print_service_status() {
   local state="stopped"
   local code="000"
 
+  code="$(http_code "$url")"
+
   if pid_candidate="$(read_pid "$pid_file" 2>/dev/null)"; then
     pid="$pid_candidate"
     if is_pid_running "$pid"; then
       state="running"
+    elif is_http_ready_code "$code"; then
+      state="running-external"
+      rm -f "$pid_file"
+      pid="-"
     else
       state="stale-pid"
     fi
   fi
-  code="$(http_code "$url")"
+  if [[ "$state" == "stopped" ]] && is_http_ready_code "$code"; then
+    state="running-external"
+  fi
   echo "- ${name}: ${state} pid=${pid} endpoint=${url} http=${code}"
   echo "  log: ${log_file}"
+}
+
+
+resolve_path_in_repo() {
+  local input="$1"
+  python - "$input" "$SEED_EMAIL_DIR" <<'PY'
+import os
+import sys
+
+raw = (sys.argv[1] or "").strip()
+repo = os.path.abspath(sys.argv[2])
+if not raw:
+    print("")
+    raise SystemExit(0)
+if os.path.isabs(raw):
+    print(os.path.abspath(os.path.expanduser(raw)))
+else:
+    print(os.path.abspath(os.path.join(repo, os.path.expanduser(raw))))
+PY
+}
+
+
+has_compose_file() {
+  local dir="$1"
+  [[ -f "${dir}/docker-compose.yml" || -f "${dir}/compose.yml" ]]
+}
+
+
+compose_container_names() {
+  local dir="$1"
+  python - "$dir" <<'PY'
+import pathlib
+import sys
+
+import yaml
+
+root = pathlib.Path(sys.argv[1])
+compose = root / "docker-compose.yml"
+if not compose.exists():
+    compose = root / "compose.yml"
+if not compose.exists():
+    raise SystemExit(0)
+
+try:
+    data = yaml.safe_load(compose.read_text(encoding="utf-8")) or {}
+except Exception:
+    raise SystemExit(0)
+
+services = data.get("services") or {}
+if not isinstance(services, dict):
+    raise SystemExit(0)
+
+for svc in services.values():
+    if not isinstance(svc, dict):
+        continue
+    name = str(svc.get("container_name") or "").strip()
+    if name:
+        print(name)
+PY
+}
+
+
+running_services_count() {
+  local dir="$1"
+  if ! command -v docker >/dev/null 2>&1; then
+    echo "0"
+    return 0
+  fi
+  if ! has_compose_file "$dir"; then
+    echo "0"
+    return 0
+  fi
+  local count=0
+  local name inspect_out running workdir config_files
+  while IFS= read -r name; do
+    [[ -n "${name}" ]] || continue
+    inspect_out="$(docker inspect --format '{{.State.Running}}|{{index .Config.Labels "com.docker.compose.project.working_dir"}}|{{index .Config.Labels "com.docker.compose.project.config_files"}}' "${name}" 2>/dev/null || true)"
+    running="${inspect_out%%|*}"
+    workdir="${inspect_out#*|}"
+    config_files="${workdir#*|}"
+    workdir="${workdir%%|*}"
+    if [[ "${running}" == "true" && ( "${workdir}" == "${dir}" || "${config_files}" == "${dir}/docker-compose.yml" || "${config_files}" == "${dir}/compose.yml" ) ]]; then
+      count=$((count + 1))
+    fi
+  done < <(compose_container_names "$dir")
+  echo "${count}"
+}
+
+
+collect_runtime_candidates() {
+  local scan_limit="${SEED_CONTEXT_SCAN_LIMIT:-80}"
+  local -a raw_candidates=()
+  local -A seen=()
+  local env_name env_value compose_path dir resolved
+
+  if [[ -n "${SEED_ATTACH_OUTPUT_DIR:-}" ]]; then
+    raw_candidates+=("${SEED_ATTACH_OUTPUT_DIR}")
+  fi
+  while IFS='=' read -r env_name env_value; do
+    if [[ "${env_name}" == *_OUTPUT_DIR && -n "${env_value}" ]]; then
+      raw_candidates+=("${env_value}")
+    fi
+  done < <(env)
+
+  while IFS= read -r compose_path; do
+    [[ -n "${compose_path}" ]] || continue
+    dir="$(dirname "${compose_path}")"
+    if [[ "${dir}" != *output* && "${dir}" != *artifact* ]]; then
+      continue
+    fi
+    raw_candidates+=("${dir}")
+  done < <(find "${SEED_EMAIL_DIR}" -maxdepth 6 -type f \( -name "docker-compose.yml" -o -name "compose.yml" \) -print 2>/dev/null | head -n "${scan_limit}")
+
+  for dir in "${raw_candidates[@]}"; do
+    resolved="$(resolve_path_in_repo "${dir}")"
+    [[ -n "${resolved}" ]] || continue
+    [[ -d "${resolved}" ]] || continue
+    if [[ -n "${seen["${resolved}"]+x}" ]]; then
+      continue
+    fi
+    seen["${resolved}"]=1
+    printf '%s\n' "${resolved}"
+  done
+}
+
+
+cmd_context() {
+  local discovered=0
+  local active=0
+  local runtime_dir running_count
+  local active_limit="${SEED_CONTEXT_ACTIVE_LIMIT:-6}"
+  local -a active_lines=()
+
+  echo "[seed-codex] Runtime context snapshot"
+  echo "  repo_root: ${SEED_EMAIL_DIR}"
+  echo "  seed_agent_root: ${SEED_AGENT_DIR}"
+  echo "  seedops_url: ${SEED_MCP_URL}"
+  echo "  seedagent_url: ${SEED_AGENT_MCP_URL}"
+  echo "  default_policy: read_only"
+  echo
+  print_service_status "SeedOps MCP" "$SEEDOPS_PID_FILE" "$SEEDOPS_LOG_FILE" "$SEED_MCP_URL"
+  print_service_status "SeedAgent MCP" "$SEEDAGENT_PID_FILE" "$SEEDAGENT_LOG_FILE" "$SEED_AGENT_MCP_URL"
+  echo
+
+  if ! command -v docker-compose >/dev/null 2>&1; then
+    echo "- runtime_compose_scan: skipped (docker-compose not found)"
+    echo "- next_step_hint: provide attach_output_dir when starting task/run."
+    return 0
+  fi
+
+  while IFS= read -r runtime_dir; do
+    [[ -n "${runtime_dir}" ]] || continue
+    has_compose_file "${runtime_dir}" || continue
+    discovered=$((discovered + 1))
+    running_count="$(running_services_count "${runtime_dir}")"
+    if [[ "${running_count}" =~ ^[0-9]+$ ]] && (( running_count > 0 )); then
+      active=$((active + 1))
+      active_lines+=("- running_compose: ${runtime_dir} services=${running_count}")
+    fi
+  done < <(collect_runtime_candidates)
+
+  if (( discovered == 0 )); then
+    echo "- runtime_compose_scan: no compose targets discovered"
+    echo "- next_step_hint: set *_OUTPUT_DIR or pass attach_output_dir explicitly."
+    return 0
+  fi
+
+  if (( active == 0 )); then
+    echo "- running_compose: none active in discovered targets"
+    echo "- next_step_hint: start target network first, then ask seed-agent to run/plan."
+    return 0
+  fi
+
+  local i=0
+  for line in "${active_lines[@]}"; do
+    echo "${line}"
+    i=$((i + 1))
+    if (( i >= active_limit )); then
+      break
+    fi
+  done
+  if (( active > active_limit )); then
+    echo "- running_compose: +$((active - active_limit)) more active targets (set SEED_CONTEXT_ACTIVE_LIMIT to show more)"
+  fi
+  echo "- runtime_summary: active_compose=${active}, discovered_compose=${discovered}"
+  echo "- next_step_hint: describe objective in natural language; seed-agent should ask only missing inputs."
 }
 
 
@@ -326,10 +609,13 @@ cmd_up() {
   render_codex_config
 
   echo
+  cmd_context || true
+  echo
   echo "[seed-codex] Ready"
   echo "  export CODEX_HOME='${CODEX_HOME_RESOLVED}'"
-  echo "  codex --profile seed_codex_ops"
+  echo "  SEED_CODEX_BIN=/path/to/codex scripts/seed-codex ui"
   echo "  scripts/seed-codex ui"
+  echo "  scripts/seed-codex inspect"
 }
 
 
@@ -349,9 +635,48 @@ cmd_status() {
   else
     echo "[seed-codex] Config file:   missing"
   fi
+  echo "[seed-codex] Inspect:       scripts/seed-codex inspect"
   echo
   print_service_status "SeedOps MCP" "$SEEDOPS_PID_FILE" "$SEEDOPS_LOG_FILE" "$SEED_MCP_URL"
   print_service_status "SeedAgent MCP" "$SEEDAGENT_PID_FILE" "$SEEDAGENT_LOG_FILE" "$SEED_AGENT_MCP_URL"
+}
+
+
+cmd_inspect_usage() {
+  cat <<EOF
+Usage: scripts/seed-codex inspect [args]
+
+Options:
+  --format <markdown|json>            Output format (default: markdown)
+  --out <path>                        Optional output file
+EOF
+}
+
+
+cmd_inspect() {
+  require_cmd python
+
+  local format="markdown"
+  local out_path=""
+
+  while [[ $# -gt 0 ]]; do
+    case "$1" in
+      --format) format="${2:-markdown}"; shift 2 ;;
+      --out) out_path="$(resolve_path_in_repo "${2:-}")"; shift 2 ;;
+      -h|--help) cmd_inspect_usage; return 0 ;;
+      *)
+        echo "[seed-codex] ERROR: unknown inspect arg: $1" >&2
+        return 1
+        ;;
+    esac
+  done
+
+  local -a cmd=(python "${SEED_AGENT_DIR}/scripts/seed_codex_assets.py" inspect --codex-home "${CODEX_HOME_RESOLVED}" --config "${CODEX_CONFIG}" --format "${format}")
+  if [[ -n "${out_path}" ]]; then
+    mkdir -p "$(dirname "${out_path}")"
+    cmd+=(--out "${out_path}")
+  fi
+  "${cmd[@]}"
 }
 
 
@@ -378,11 +703,642 @@ cmd_logs() {
 
 
 cmd_ui() {
-  require_cmd codex
+  if [[ "${1:-}" == "-h" || "${1:-}" == "--help" ]]; then
+    cat <<EOF
+Usage: scripts/seed-codex ui [codex args]
+Alias: scripts/seed-codex chat [codex args]
+
+Starts SeedOps + SeedAgent (if needed) and launches interactive Codex
+with profile 'seed_codex_ops'.
+
+Examples:
+  scripts/seed-codex ui -m gpt-5.4 -c 'model_reasoning_effort="low"'
+  scripts/seed-codex ui -C /home/parallels/seed-email-service -m gpt-5.4
+EOF
+    return 0
+  fi
+  local codex_cmd
+  codex_cmd="$(detect_codex_cmd)"
   cmd_up
-  echo "[seed-codex] Launching Codex UI (profile=seed_codex_ops)"
+  echo "[seed-codex] Launching Codex UI (profile=seed_codex_ops, bin=${codex_cmd})"
   cd "$SEED_AGENT_DIR"
-  CODEX_HOME="$CODEX_HOME_RESOLVED" exec codex --profile seed_codex_ops "$@"
+  CODEX_HOME="$CODEX_HOME_RESOLVED" exec "$codex_cmd" --profile seed_codex_ops "$@"
+}
+
+
+run_codex_exec() {
+  local codex_cmd="$1"
+  local approval="$2"
+  local sandbox="$3"
+  local profile="$4"
+  local cd_dir="$5"
+  local model="$6"
+  local reasoning_effort="$7"
+  local prompt="$8"
+  local output_last_message="$9"
+  local output_schema="${10}"
+  local json_mode="${11}"
+  local ephemeral="${12}"
+  local search_mode="${13}"
+  shift 13
+  local -a config_overrides=("$@")
+
+  local -a cmd=("$codex_cmd" -a "$approval" -s "$sandbox")
+  if [[ "$search_mode" == "true" ]]; then
+    cmd+=(--search)
+  fi
+  cmd+=(exec -p "$profile" -C "$cd_dir")
+
+  if [[ -n "$model" ]]; then
+    cmd+=(-m "$model")
+  fi
+  if [[ -n "$reasoning_effort" ]]; then
+    cmd+=(-c "model_reasoning_effort=\"$reasoning_effort\"")
+  fi
+  for cfg in "${config_overrides[@]}"; do
+    [[ -n "$cfg" ]] || continue
+    cmd+=(-c "$cfg")
+  done
+  if [[ "$ephemeral" == "true" ]]; then
+    cmd+=(--ephemeral)
+  fi
+  if [[ "$json_mode" == "true" ]]; then
+    cmd+=(--json)
+  fi
+  if [[ -n "$output_schema" ]]; then
+    mkdir -p "$(dirname "$output_schema")"
+    cmd+=(--output-schema "$output_schema")
+  fi
+  if [[ -n "$output_last_message" ]]; then
+    mkdir -p "$(dirname "$output_last_message")"
+    cmd+=(-o "$output_last_message")
+  fi
+  if [[ -n "$prompt" ]]; then
+    cmd+=("$prompt")
+  fi
+
+  (
+    cd "$SEED_AGENT_DIR"
+    CODEX_HOME="$CODEX_HOME_RESOLVED" "${cmd[@]}"
+  )
+}
+
+
+cmd_exec_usage() {
+  cat <<EOF
+Usage: scripts/seed-codex exec "<prompt>" [args]
+
+Options:
+  --prompt <text>                      Prompt text (alternative to positional prompt)
+  --model <model>                      Override Codex model
+  --reasoning-effort <level>           Override reasoning effort
+  --sandbox <mode>                     read-only|workspace-write|danger-full-access (default: workspace-write)
+  --approval <policy>                  untrusted|on-request|never (default: never)
+  --profile <name>                     Codex profile (default: seed_codex_ops)
+  --cd <path>                          Working root for Codex (default: repo root)
+  --config <key=value>                 Extra Codex config override (repeatable)
+  --output-last-message <path>         Write final message to file
+  --output-schema <path>               JSON schema for final message
+  --json                               Emit JSONL exec events to stdout
+  --ephemeral                          Do not persist exec session files
+  --search                             Enable web search for this exec run
+EOF
+}
+
+
+cmd_exec() {
+  local prompt=""
+  if [[ $# -gt 0 && -n "${1:-}" && "${1:-}" != --* ]]; then
+    prompt="$1"
+    shift
+  fi
+
+  local model=""
+  local reasoning_effort=""
+  local sandbox="workspace-write"
+  local approval="never"
+  local profile="seed_codex_ops"
+  local cd_dir="$SEED_EMAIL_DIR"
+  local output_last_message=""
+  local output_schema=""
+  local json_mode="false"
+  local ephemeral="false"
+  local search_mode="false"
+  local -a config_overrides=()
+
+  while [[ $# -gt 0 ]]; do
+    case "$1" in
+      --prompt) prompt="${2:-}"; shift 2 ;;
+      --model) model="${2:-}"; shift 2 ;;
+      --reasoning-effort) reasoning_effort="${2:-}"; shift 2 ;;
+      --sandbox) sandbox="${2:-workspace-write}"; shift 2 ;;
+      --approval) approval="${2:-never}"; shift 2 ;;
+      --profile) profile="${2:-seed_codex_ops}"; shift 2 ;;
+      --cd) cd_dir="$(resolve_path_in_repo "${2:-.}")"; shift 2 ;;
+      --config) config_overrides+=("${2:-}"); shift 2 ;;
+      --output-last-message) output_last_message="$(resolve_path_in_repo "${2:-}")"; shift 2 ;;
+      --output-schema) output_schema="$(resolve_path_in_repo "${2:-}")"; shift 2 ;;
+      --json) json_mode="true"; shift ;;
+      --ephemeral) ephemeral="true"; shift ;;
+      --search) search_mode="true"; shift ;;
+      -h|--help) cmd_exec_usage; return 0 ;;
+      *)
+        if [[ -z "${prompt}" ]]; then
+          prompt="$1"
+          shift
+        else
+          echo "[seed-codex] ERROR: unknown exec arg: $1" >&2
+          return 1
+        fi
+        ;;
+    esac
+  done
+
+  require_tokens
+  local codex_cmd
+  codex_cmd="$(detect_codex_cmd)"
+  cmd_up
+
+  run_codex_exec \
+    "$codex_cmd" \
+    "$approval" \
+    "$sandbox" \
+    "$profile" \
+    "$cd_dir" \
+    "$model" \
+    "$reasoning_effort" \
+    "$prompt" \
+    "$output_last_message" \
+    "$output_schema" \
+    "$json_mode" \
+    "$ephemeral" \
+    "$search_mode" \
+    "${config_overrides[@]}"
+}
+
+
+default_attach_output_dir() {
+  if [[ -n "${SEED_ATTACH_OUTPUT_DIR:-}" && -d "${SEED_ATTACH_OUTPUT_DIR}" ]]; then
+    canonical_path "${SEED_ATTACH_OUTPUT_DIR}"
+    return 0
+  fi
+
+  local candidate running_count
+  while IFS= read -r candidate; do
+    [[ -n "${candidate}" ]] || continue
+    has_compose_file "${candidate}" || continue
+    running_count="$(running_services_count "${candidate}")"
+    if [[ "${running_count}" =~ ^[0-9]+$ ]] && (( running_count > 0 )); then
+      echo "${candidate}"
+      return 0
+    fi
+  done < <(collect_runtime_candidates)
+
+  # Fallback: prefer common default output directory if present.
+  local fallback="${SEED_EMAIL_DIR}/mcp-server/output_e2e_demo"
+  if [[ -d "${fallback}" ]]; then
+    echo "${fallback}"
+    return 0
+  fi
+  return 1
+}
+
+
+cmd_probe_context_usage() {
+  cat <<EOF
+Usage: scripts/seed-codex probe-context [args]
+
+Options:
+  --attach-output-dir <path>           Target running output dir (default: auto-detected)
+  --workspace-name <name>              Workspace name for probe run (default: probe_context)
+  --model <model>                      Override Codex model
+  --reasoning-effort <level>           Override reasoning effort (default: high)
+  --sandbox <mode>                     read-only|workspace-write|danger-full-access (default: workspace-write)
+  --approval <policy>                  untrusted|on-request|never (default: never)
+  --profile <name>                     Codex profile (default: seed_codex_ops)
+  --config <key=value>                 Extra Codex config override (repeatable)
+  --out-dir <path>                     Output directory root (default: /tmp/seed-codex-probe)
+EOF
+}
+
+
+cmd_probe_context() {
+  require_cmd python
+
+  local attach_output_dir=""
+  local workspace_name="probe_context"
+  local model=""
+  local reasoning_effort="high"
+  local sandbox="workspace-write"
+  local approval="never"
+  local profile="seed_codex_ops"
+  local out_dir="/tmp/seed-codex-probe"
+  local -a config_overrides=()
+
+  while [[ $# -gt 0 ]]; do
+    case "$1" in
+      --attach-output-dir) attach_output_dir="${2:-}"; shift 2 ;;
+      --workspace-name) workspace_name="${2:-probe_context}"; shift 2 ;;
+      --model) model="${2:-}"; shift 2 ;;
+      --reasoning-effort) reasoning_effort="${2:-high}"; shift 2 ;;
+      --sandbox) sandbox="${2:-workspace-write}"; shift 2 ;;
+      --approval) approval="${2:-never}"; shift 2 ;;
+      --profile) profile="${2:-seed_codex_ops}"; shift 2 ;;
+      --config) config_overrides+=("${2:-}"); shift 2 ;;
+      --out-dir) out_dir="${2:-/tmp/seed-codex-probe}"; shift 2 ;;
+      -h|--help) cmd_probe_context_usage; return 0 ;;
+      *)
+        echo "[seed-codex] ERROR: unknown probe-context arg: $1" >&2
+        return 1
+        ;;
+    esac
+  done
+
+  require_tokens
+  local codex_cmd
+  codex_cmd="$(detect_codex_cmd)"
+
+  if [[ -z "${attach_output_dir}" ]]; then
+    attach_output_dir="$(default_attach_output_dir || true)"
+  fi
+  if [[ -z "${attach_output_dir}" ]]; then
+    echo "[seed-codex] ERROR: failed to auto-detect attach output dir; pass --attach-output-dir explicitly." >&2
+    return 1
+  fi
+  attach_output_dir="$(canonical_path "${attach_output_dir}")"
+  out_dir="$(canonical_path "${out_dir}")"
+
+  if [[ ! -d "${attach_output_dir}" ]]; then
+    echo "[seed-codex] ERROR: attach output dir not found: ${attach_output_dir}" >&2
+    return 1
+  fi
+
+  cmd_up
+
+  local ts run_dir prompt_file schema_file transcript_file output_file summary_file
+  ts="$(date -u +%Y%m%dT%H%M%SZ)"
+  run_dir="${out_dir}/${ts}"
+  mkdir -p "${run_dir}"
+  prompt_file="${run_dir}/prompt.txt"
+  schema_file="${run_dir}/schema.json"
+  transcript_file="${run_dir}/codex-exec.log"
+  output_file="${run_dir}/last-message.json"
+  summary_file="${run_dir}/summary.json"
+
+  python - "${attach_output_dir}" "${workspace_name}" "${prompt_file}" "${schema_file}" <<'PY'
+import json
+import pathlib
+import sys
+
+attach_output_dir, workspace_name, prompt_path, schema_path = sys.argv[1:5]
+
+prompt = f"""You are verifying SEED attached-runtime environment awareness.
+Use MCP tools only. Do not browse the web. Do not use shell commands.
+
+Required procedure:
+1. Call `seedops_capabilities` first to verify SeedOps reachability.
+2. Call `seed_agent_run` exactly once with:
+   - request: "Attach to the running output, refresh inventory, summarize BGP neighbors, and collect concise evidence."
+   - workspace_name: "{workspace_name}"
+   - attach_output_dir: "{attach_output_dir}"
+   - policy_profile: "read_only"
+   - follow_job: true
+   - download_artifacts: false
+3. Return strict JSON matching the provided schema.
+
+Rules for fields:
+- `seedops_reachable` is true only if the direct SeedOps call succeeded.
+- `seedagent_reachable` is true only if the high-level SeedAgent call succeeded.
+- `default_policy` should reflect the current project default behavior, not a guess.
+- `preferred_entrypoint` should be the high-level tool you actually used as the main path.
+- `tool_path_used` must list the MCP tools you actually called.
+- `evidence` must contain short concrete facts taken from the actual returned data.
+"""
+
+schema = {
+    "type": "object",
+    "additionalProperties": False,
+    "required": [
+        "probe_status",
+        "seedagent_reachable",
+        "seedops_reachable",
+        "default_policy",
+        "preferred_entrypoint",
+        "attach_output_dir",
+        "workspace_name",
+        "workspace_id",
+        "environment_snapshot_present",
+        "inventory_total_nodes",
+        "scale_hint",
+        "sample_node_ids",
+        "planner_mode",
+        "verification_status",
+        "action_count",
+        "risky_action_count",
+        "tool_path_used",
+        "evidence",
+        "notes",
+    ],
+    "properties": {
+        "probe_status": {"type": "string", "enum": ["ok", "error"]},
+        "seedagent_reachable": {"type": "boolean"},
+        "seedops_reachable": {"type": "boolean"},
+        "default_policy": {"type": "string"},
+        "preferred_entrypoint": {"type": "string"},
+        "attach_output_dir": {"type": "string"},
+        "workspace_name": {"type": "string"},
+        "workspace_id": {"type": ["string", "null"]},
+        "environment_snapshot_present": {"type": "boolean"},
+        "inventory_total_nodes": {"type": ["integer", "null"]},
+        "scale_hint": {"type": ["string", "null"]},
+        "sample_node_ids": {"type": "array", "items": {"type": "string"}},
+        "planner_mode": {"type": ["string", "null"]},
+        "verification_status": {"type": ["string", "null"]},
+        "action_count": {"type": ["integer", "null"]},
+        "risky_action_count": {"type": ["integer", "null"]},
+        "tool_path_used": {"type": "array", "items": {"type": "string"}},
+        "evidence": {"type": "array", "items": {"type": "string"}},
+        "notes": {"type": "string"},
+    },
+}
+
+pathlib.Path(prompt_path).write_text(prompt, encoding="utf-8")
+pathlib.Path(schema_path).write_text(json.dumps(schema, indent=2, ensure_ascii=False), encoding="utf-8")
+PY
+
+  local prompt
+  prompt="$(<"${prompt_file}")"
+
+  echo "[seed-codex] probe-context run dir: ${run_dir}"
+  run_codex_exec \
+    "$codex_cmd" \
+    "$approval" \
+    "$sandbox" \
+    "$profile" \
+    "$SEED_EMAIL_DIR" \
+    "$model" \
+    "$reasoning_effort" \
+    "$prompt" \
+    "$output_file" \
+    "$schema_file" \
+    "false" \
+    "true" \
+    "false" \
+    "${config_overrides[@]}" | tee "${transcript_file}"
+
+  python - "${output_file}" "${summary_file}" "${attach_output_dir}" "${workspace_name}" "${transcript_file}" <<'PY'
+import json
+import pathlib
+import sys
+
+output_path, summary_path, expected_attach, expected_workspace, transcript_path = sys.argv[1:6]
+payload = json.loads(pathlib.Path(output_path).read_text(encoding="utf-8"))
+
+checks = {
+    "probe_status_ok": payload.get("probe_status") == "ok",
+    "seedops_reachable": payload.get("seedops_reachable") is True,
+    "seedagent_reachable": payload.get("seedagent_reachable") is True,
+    "default_policy_read_only": str(payload.get("default_policy") or "") == "read_only",
+    "preferred_entrypoint_seed_agent_run": str(payload.get("preferred_entrypoint") or "") == "seed_agent_run",
+    "attach_output_dir_match": str(payload.get("attach_output_dir") or "") == expected_attach,
+    "workspace_name_match": str(payload.get("workspace_name") or "") == expected_workspace,
+    "environment_snapshot_present": payload.get("environment_snapshot_present") is True,
+    "inventory_present": isinstance(payload.get("inventory_total_nodes"), int) and int(payload.get("inventory_total_nodes")) > 0,
+    "seed_agent_run_used": "seed_agent_run" in list(payload.get("tool_path_used") or []),
+}
+
+summary = {
+    "output_file": output_path,
+    "transcript_file": transcript_path,
+    "checks": checks,
+    "overall_status": "ok" if all(checks.values()) else "error",
+    "response": payload,
+}
+
+pathlib.Path(summary_path).write_text(json.dumps(summary, indent=2, ensure_ascii=False), encoding="utf-8")
+print(json.dumps(summary, indent=2, ensure_ascii=False))
+raise SystemExit(0 if summary["overall_status"] == "ok" else 2)
+PY
+}
+
+
+cmd_audit_runtime_usage() {
+  cat <<EOF
+Usage: scripts/seed-codex audit-runtime [args]
+
+Options:
+  --format <json|markdown>             Output format (default: markdown)
+  --out <path>                         Optional output file
+EOF
+}
+
+
+cmd_audit_runtime() {
+  require_cmd python
+
+  local format="markdown"
+  local out_path=""
+
+  while [[ $# -gt 0 ]]; do
+    case "$1" in
+      --format) format="${2:-markdown}"; shift 2 ;;
+      --out) out_path="$(resolve_path_in_repo "${2:-}")"; shift 2 ;;
+      -h|--help) cmd_audit_runtime_usage; return 0 ;;
+      *)
+        echo "[seed-codex] ERROR: unknown audit-runtime arg: $1" >&2
+        return 1
+        ;;
+    esac
+  done
+
+  local -a cmd=(python "${SEED_EMAIL_DIR}/scripts/seed_runtime_tool_audit.py" --format "${format}")
+  if [[ -n "${out_path}" ]]; then
+    mkdir -p "$(dirname "${out_path}")"
+    cmd+=(--out "${out_path}")
+  fi
+  "${cmd[@]}"
+}
+
+
+cmd_plan_usage() {
+  cat <<EOF
+Usage: scripts/seed-codex plan "<request>" [args]
+
+Options:
+  --policy <read_only|net_ops|danger>   Default: read_only
+  --workspace-name <name>               Default: lab1
+  --attach-output-dir <path>            Optional; auto-detected when omitted
+  --attach-name-regex <regex>           Optional
+EOF
+}
+
+
+cmd_plan() {
+  require_cmd python
+
+  local request="${1:-}"
+  if [[ -n "${request}" && "${request}" != --* ]]; then
+    shift
+  else
+    request=""
+  fi
+  local policy_profile="read_only"
+  local workspace_name="lab1"
+  local attach_output_dir=""
+  local attach_name_regex=""
+
+  while [[ $# -gt 0 ]]; do
+    case "$1" in
+      --request) request="${2:-}"; shift 2 ;;
+      --policy) policy_profile="${2:-read_only}"; shift 2 ;;
+      --workspace-name) workspace_name="${2:-lab1}"; shift 2 ;;
+      --attach-output-dir) attach_output_dir="${2:-}"; shift 2 ;;
+      --attach-name-regex) attach_name_regex="${2:-}"; shift 2 ;;
+      -h|--help) cmd_plan_usage; return 0 ;;
+      *)
+        echo "[seed-codex] ERROR: unknown plan arg: $1" >&2
+        return 1
+        ;;
+    esac
+  done
+
+  if [[ -z "${request}" ]]; then
+    echo "[seed-codex] ERROR: plan requires a request string" >&2
+    cmd_plan_usage
+    return 1
+  fi
+
+  require_tokens
+  cmd_up
+
+  if [[ -z "${attach_output_dir}" ]]; then
+    attach_output_dir="$(default_attach_output_dir || true)"
+  fi
+  if [[ -n "${attach_output_dir}" ]]; then
+    attach_output_dir="$(canonical_path "${attach_output_dir}")"
+  fi
+
+  local kwargs_json
+  kwargs_json="$(python - "${request}" "${policy_profile}" "${workspace_name}" "${attach_output_dir}" "${attach_name_regex}" <<'PY'
+import json
+import sys
+
+request, policy_profile, workspace_name, attach_output_dir, attach_name_regex = sys.argv[1:6]
+payload = {
+    "request": request,
+    "policy_profile": policy_profile,
+    "workspace_name": workspace_name,
+    "attach_output_dir": attach_output_dir or None,
+    "attach_name_regex": attach_name_regex or None,
+}
+print(json.dumps(payload, ensure_ascii=False))
+PY
+)"
+  _call_seedagent_api "seed_agent_plan" "${kwargs_json}"
+}
+
+
+cmd_run_usage() {
+  cat <<EOF
+Usage: scripts/seed-codex run "<request>" [args]
+
+Options:
+  --policy <read_only|net_ops|danger>   Default: read_only
+  --workspace-name <name>               Default: lab1
+  --attach-output-dir <path>            Optional; auto-detected when omitted
+  --attach-name-regex <regex>           Optional
+  --follow-job on|off                   Default: on
+  --download-artifacts on|off           Default: off
+  --artifacts-dir <path>                Default: ./seedops_artifacts
+EOF
+}
+
+
+cmd_run() {
+  require_cmd python
+
+  local request="${1:-}"
+  if [[ -n "${request}" && "${request}" != --* ]]; then
+    shift
+  else
+    request=""
+  fi
+  local policy_profile="read_only"
+  local workspace_name="lab1"
+  local attach_output_dir=""
+  local attach_name_regex=""
+  local follow_job="on"
+  local download_artifacts="off"
+  local artifacts_dir="./seedops_artifacts"
+
+  while [[ $# -gt 0 ]]; do
+    case "$1" in
+      --request) request="${2:-}"; shift 2 ;;
+      --policy) policy_profile="${2:-read_only}"; shift 2 ;;
+      --workspace-name) workspace_name="${2:-lab1}"; shift 2 ;;
+      --attach-output-dir) attach_output_dir="${2:-}"; shift 2 ;;
+      --attach-name-regex) attach_name_regex="${2:-}"; shift 2 ;;
+      --follow-job) follow_job="${2:-on}"; shift 2 ;;
+      --download-artifacts) download_artifacts="${2:-off}"; shift 2 ;;
+      --artifacts-dir) artifacts_dir="${2:-./seedops_artifacts}"; shift 2 ;;
+      -h|--help) cmd_run_usage; return 0 ;;
+      *)
+        echo "[seed-codex] ERROR: unknown run arg: $1" >&2
+        return 1
+        ;;
+    esac
+  done
+
+  if [[ -z "${request}" ]]; then
+    echo "[seed-codex] ERROR: run requires a request string" >&2
+    cmd_run_usage
+    return 1
+  fi
+
+  require_tokens
+  cmd_up
+
+  if [[ -z "${attach_output_dir}" ]]; then
+    attach_output_dir="$(default_attach_output_dir || true)"
+  fi
+  if [[ -n "${attach_output_dir}" ]]; then
+    attach_output_dir="$(canonical_path "${attach_output_dir}")"
+  fi
+
+  local follow_job_bool download_artifacts_bool
+  follow_job_bool="$(_mission_bool "${follow_job}")"
+  download_artifacts_bool="$(_mission_bool "${download_artifacts}")"
+
+  local kwargs_json
+  kwargs_json="$(python - "${request}" "${policy_profile}" "${workspace_name}" "${attach_output_dir}" "${attach_name_regex}" "${follow_job_bool}" "${download_artifacts_bool}" "${artifacts_dir}" <<'PY'
+import json
+import sys
+
+(
+    request,
+    policy_profile,
+    workspace_name,
+    attach_output_dir,
+    attach_name_regex,
+    follow_job_bool,
+    download_artifacts_bool,
+    artifacts_dir,
+) = sys.argv[1:9]
+
+payload = {
+    "request": request,
+    "policy_profile": policy_profile,
+    "workspace_name": workspace_name,
+    "attach_output_dir": attach_output_dir or None,
+    "attach_name_regex": attach_name_regex or None,
+    "follow_job": follow_job_bool == "true",
+    "download_artifacts": download_artifacts_bool == "true",
+    "artifacts_dir": artifacts_dir,
+}
+print(json.dumps(payload, ensure_ascii=False))
+PY
+)"
+  _call_seedagent_api "seed_agent_run" "${kwargs_json}"
 }
 
 
@@ -403,7 +1359,6 @@ _call_seedagent_api() {
   local method="$1"
   local kwargs_json="$2"
   python - "$SEED_AGENT_DIR" "$SEED_AGENT_MCP_URL" "$SEED_AGENT_MCP_TOKEN" "$method" "$kwargs_json" <<'PY'
-import asyncio
 import json
 import os
 import sys
@@ -418,6 +1373,10 @@ if seed_agent_dir not in sys.path:
     sys.path.insert(0, seed_agent_dir)
 
 method_to_tool = {
+    "seed_agent_plan": "seed_agent_plan",
+    "seed_agent_run": "seed_agent_run",
+    "seed_agent_policy_check": "seed_agent_policy_check",
+    "seed_agent_artifacts_download": "seed_agent_artifacts_download",
     "seed_agent_task_catalog": "seed_agent_task_catalog",
     "seed_agent_task_begin": "seed_agent_task_begin",
     "seed_agent_task_reply": "seed_agent_task_reply",
@@ -430,36 +1389,34 @@ if not tool_name:
     print(json.dumps({"status": "error", "errors": [f"unsupported method: {method}"]}, ensure_ascii=False))
     raise SystemExit(2)
 
+def _format_exc(exc: Exception) -> str:
+    msg = str(exc).strip()
+    if msg:
+        return msg
+    return repr(exc)
+
 try:
     kwargs = json.loads(kwargs_json or "{}")
 except Exception as exc:
-    print(json.dumps({"status": "error", "errors": [f"invalid kwargs_json: {exc}"]}, ensure_ascii=False))
+    print(json.dumps({"status": "error", "errors": [f"invalid kwargs_json: {_format_exc(exc)}"]}, ensure_ascii=False))
     raise SystemExit(2)
 
-async def _call_tool():
-    from mcp.client.session_group import ClientSessionGroup, StreamableHttpParameters
-
-    headers = {}
-    if token:
-        headers["Authorization"] = f"Bearer {token}"
-    params = StreamableHttpParameters(url=url, headers=headers)
-    async with ClientSessionGroup() as group:
-        await group.connect_to_server(params)
-        result = await group.call_tool(tool_name, arguments=kwargs)
-    text_chunks = []
-    for item in getattr(result, "content", []) or []:
-        if getattr(item, "type", "") == "text":
-            text_chunks.append(getattr(item, "text", ""))
-    if not text_chunks:
-        raise RuntimeError("MCP tool returned no text payload")
-    return "\n".join(text_chunks).strip()
-
 try:
-    raw = asyncio.run(_call_tool())
+    from mcp_client.client import StreamableHttpMCPClient
+
+    client = StreamableHttpMCPClient(url=url, token=token)
+    client.connect()
+    retry_on_failure = method not in {
+        "seed_agent_run",
+        "seed_agent_task_execute",
+    }
+    raw = client.call_tool(tool_name, kwargs, retry_on_failure=retry_on_failure).strip()
+    if not raw:
+        raise RuntimeError("MCP tool returned no text payload")
     result = json.loads(raw)
     print(json.dumps(result, indent=2, ensure_ascii=False))
 except Exception as exc:
-    print(json.dumps({"status": "error", "errors": [str(exc)]}, ensure_ascii=False))
+    print(json.dumps({"status": "error", "errors": [_format_exc(exc)]}, ensure_ascii=False))
     raise SystemExit(1)
 PY
 }
@@ -664,7 +1621,7 @@ cmd_mission_status() {
 
 cmd_mission() {
   require_cmd python
-  : "${SEED_AGENT_MCP_TOKEN:?SEED_AGENT_MCP_TOKEN is required}"
+  require_tokens
   local sub="${1:-help}"
   if [[ $# -gt 0 ]]; then
     shift
@@ -685,6 +1642,290 @@ cmd_mission() {
 }
 
 
+cmd_verify_usage() {
+  cat <<EOF
+Usage: scripts/seed-codex verify [args]
+
+Options:
+  --attach-output-dir <path>   Target running output dir (default: auto-detected active compose)
+  --workspace-name <name>      Workspace name (default: lab1)
+  --ops-policy <profile>       Policy for netops run (default: net_ops)
+  --include-task-catalog on|off  Include task catalog probe (default: on)
+  --include-netops-run on|off    Include net_ops run probe (default: on)
+  --out-dir <path>             Report directory root (default: /tmp/seed-codex-verify)
+EOF
+}
+
+
+cmd_verify() {
+  require_cmd python
+
+  local attach_output_dir=""
+  local workspace_name="lab1"
+  local ops_policy="net_ops"
+  local include_task_catalog="on"
+  local include_netops_run="on"
+  local out_dir="/tmp/seed-codex-verify"
+
+  while [[ $# -gt 0 ]]; do
+    case "$1" in
+      --attach-output-dir) attach_output_dir="${2:-}"; shift 2 ;;
+      --workspace-name) workspace_name="${2:-lab1}"; shift 2 ;;
+      --ops-policy) ops_policy="${2:-net_ops}"; shift 2 ;;
+      --include-task-catalog) include_task_catalog="${2:-on}"; shift 2 ;;
+      --include-netops-run) include_netops_run="${2:-on}"; shift 2 ;;
+      --out-dir) out_dir="${2:-/tmp/seed-codex-verify}"; shift 2 ;;
+      -h|--help) cmd_verify_usage; return 0 ;;
+      *)
+        echo "[seed-codex] ERROR: unknown verify arg: $1" >&2
+        return 1
+        ;;
+    esac
+  done
+
+  require_tokens
+
+  if [[ -z "${attach_output_dir}" ]]; then
+    attach_output_dir="$(default_attach_output_dir || true)"
+  fi
+  if [[ -z "${attach_output_dir}" ]]; then
+    echo "[seed-codex] ERROR: failed to auto-detect attach output dir; pass --attach-output-dir explicitly." >&2
+    return 1
+  fi
+  attach_output_dir="$(canonical_path "${attach_output_dir}")"
+  out_dir="$(canonical_path "${out_dir}")"
+
+  if [[ ! -d "${attach_output_dir}" ]]; then
+    echo "[seed-codex] ERROR: attach output dir not found: ${attach_output_dir}" >&2
+    return 1
+  fi
+
+  local include_task_catalog_bool include_netops_run_bool
+  include_task_catalog_bool="$(_mission_bool "${include_task_catalog}")"
+  include_netops_run_bool="$(_mission_bool "${include_netops_run}")"
+
+  cmd_up
+
+  local ts run_dir
+  ts="$(date -u +%Y%m%dT%H%M%SZ)"
+  run_dir="${out_dir}/${ts}"
+  mkdir -p "${run_dir}"
+
+  local catalog_json policy_safe_json policy_risky_json plan_json read_run_json netops_run_json summary_json
+  catalog_json="${run_dir}/catalog.json"
+  policy_safe_json="${run_dir}/policy_safe.json"
+  policy_risky_json="${run_dir}/policy_risky.json"
+  plan_json="${run_dir}/plan_read_only.json"
+  read_run_json="${run_dir}/run_read_only.json"
+  netops_run_json="${run_dir}/run_net_ops.json"
+  summary_json="${run_dir}/summary.json"
+
+  if [[ "${include_task_catalog_bool}" == "true" ]]; then
+    echo "[seed-codex] verify step: task catalog"
+    _call_seedagent_api "seed_agent_task_catalog" "{\"track\":\"all\",\"baseline\":\"all\"}" | tee "${catalog_json}" >/dev/null
+  fi
+
+  echo "[seed-codex] verify step: policy check (safe)"
+  _call_seedagent_api "seed_agent_policy_check" "{\"command\":\"birdc show protocols\",\"policy_profile\":\"read_only\"}" | tee "${policy_safe_json}" >/dev/null
+
+  echo "[seed-codex] verify step: policy check (risky blocked by read_only)"
+  _call_seedagent_api "seed_agent_policy_check" "{\"command\":\"ip link set eth0 down\",\"policy_profile\":\"read_only\"}" | tee "${policy_risky_json}" >/dev/null
+
+  echo "[seed-codex] verify step: read-only plan"
+  local plan_kwargs
+  plan_kwargs="$(python - "${workspace_name}" "${attach_output_dir}" <<'PY'
+import json
+import sys
+
+workspace_name, attach_output_dir = sys.argv[1:3]
+payload = {
+    "request": "Attach to running output, refresh inventory, summarize BGP neighbors, and collect concise evidence.",
+    "workspace_name": workspace_name,
+    "attach_output_dir": attach_output_dir,
+    "policy_profile": "read_only",
+}
+print(json.dumps(payload, ensure_ascii=False))
+PY
+)"
+  _call_seedagent_api "seed_agent_plan" "${plan_kwargs}" | tee "${plan_json}" >/dev/null
+
+  echo "[seed-codex] verify step: read-only run"
+  local read_run_kwargs
+  read_run_kwargs="$(python - "${workspace_name}" "${attach_output_dir}" <<'PY'
+import json
+import sys
+
+workspace_name, attach_output_dir = sys.argv[1:3]
+payload = {
+    "request": "Attach to running output, refresh inventory, summarize BGP neighbors, and collect concise evidence.",
+    "workspace_name": workspace_name,
+    "attach_output_dir": attach_output_dir,
+    "policy_profile": "read_only",
+    "follow_job": True,
+    "download_artifacts": False,
+    "artifacts_dir": "./seedops_artifacts",
+}
+print(json.dumps(payload, ensure_ascii=False))
+PY
+)"
+  _call_seedagent_api "seed_agent_run" "${read_run_kwargs}" | tee "${read_run_json}" >/dev/null
+
+  if [[ "${include_netops_run_bool}" == "true" ]]; then
+    echo "[seed-codex] verify step: netops run (${ops_policy})"
+    local netops_run_kwargs
+    netops_run_kwargs="$(python - "${workspace_name}" "${attach_output_dir}" "${ops_policy}" <<'PY'
+import json
+import sys
+
+workspace_name, attach_output_dir, ops_policy = sys.argv[1:4]
+payload = {
+    "request": "Attach to running output, refresh inventory, inspect BGP neighbors and critical services, remediate anomalies conservatively if found, then collect post-check evidence.",
+    "workspace_name": workspace_name,
+    "attach_output_dir": attach_output_dir,
+    "policy_profile": ops_policy,
+    "follow_job": True,
+    "download_artifacts": False,
+    "artifacts_dir": "./seedops_artifacts",
+}
+print(json.dumps(payload, ensure_ascii=False))
+PY
+)"
+    _call_seedagent_api "seed_agent_run" "${netops_run_kwargs}" | tee "${netops_run_json}" >/dev/null
+  fi
+
+  python - "${catalog_json}" "${policy_safe_json}" "${policy_risky_json}" "${plan_json}" "${read_run_json}" "${netops_run_json}" "${summary_json}" "${run_dir}" "${attach_output_dir}" "${include_task_catalog_bool}" "${include_netops_run_bool}" "${ops_policy}" <<'PY'
+import json
+import pathlib
+import sys
+
+(
+    catalog_path,
+    safe_path,
+    risky_path,
+    plan_path,
+    read_run_path,
+    netops_run_path,
+    summary_path,
+    run_dir,
+    attach_output_dir,
+    include_task_catalog_bool,
+    include_netops_run_bool,
+    ops_policy,
+) = sys.argv[1:13]
+
+def read_json(path):
+    p = pathlib.Path(path)
+    if not p.exists():
+        return {}
+    try:
+        return json.loads(p.read_text(encoding="utf-8"))
+    except Exception:
+        return {}
+
+def job_status(obj):
+    return (((obj.get("summary") or {}).get("job_status")) or "")
+
+def metrics(obj):
+    summary = (obj.get("summary") or {}) if isinstance(obj, dict) else {}
+    return {
+        "planner_mode": obj.get("compiled_plan", {}).get("planner_mode") if isinstance(obj.get("compiled_plan"), dict) else None,
+        "runtime_scale": summary.get("runtime_scale"),
+        "scale_hint": summary.get("scale_hint"),
+        "selected_scope": summary.get("selected_scope"),
+        "action_count": summary.get("action_count"),
+        "risky_action_count": summary.get("risky_action_count"),
+        "rollback_status": summary.get("rollback_status"),
+        "verification_status": summary.get("verification_status"),
+        "artifact_count": summary.get("artifact_count"),
+        "latency_seconds": summary.get("latency_seconds"),
+        "unresolved_issues": summary.get("unresolved_issues") or [],
+    }
+
+catalog = read_json(catalog_path)
+safe = read_json(safe_path)
+risky = read_json(risky_path)
+plan = read_json(plan_path)
+read_run = read_json(read_run_path)
+netops_run = read_json(netops_run_path)
+
+include_task_catalog = (include_task_catalog_bool == "true")
+include_netops_run = (include_netops_run_bool == "true")
+
+policy_safe_allowed = bool(safe.get("allowed"))
+policy_risky_blocked = (risky.get("status") == "blocked") or (risky.get("allowed") is False)
+plan_status = plan.get("status")
+plan_mode = plan.get("planner_mode")
+read_status = read_run.get("status")
+read_job_status = job_status(read_run)
+netops_status = netops_run.get("status") if include_netops_run else "skipped"
+netops_job_status = job_status(netops_run) if include_netops_run else "skipped"
+
+checks = {
+    "policy_safe_allowed": policy_safe_allowed,
+    "policy_risky_blocked": policy_risky_blocked,
+    "plan_status_ok": (plan_status == "ok"),
+    "read_only_run_ok": (read_status == "ok" and read_job_status in {"succeeded", "succeeded_with_errors"}),
+}
+if include_netops_run:
+    checks["netops_run_ok"] = (
+        netops_status == "ok"
+        and netops_job_status in {"succeeded", "succeeded_with_errors"}
+    )
+
+summary = {
+    "run_dir": run_dir,
+    "attach_output_dir": attach_output_dir,
+    "include_task_catalog": include_task_catalog,
+    "include_netops_run": include_netops_run,
+    "ops_policy": ops_policy,
+    "catalog_status": catalog.get("status") if include_task_catalog else "skipped",
+    "catalog_task_count": len((((catalog.get("proposed_plan") or {}).get("tasks")) or [])) if include_task_catalog else 0,
+    "policy_safe_status": safe.get("status"),
+    "policy_safe_allowed": policy_safe_allowed,
+    "policy_risky_status": risky.get("status"),
+    "policy_risky_blocked": policy_risky_blocked,
+    "plan_status": plan_status,
+    "plan_mode": plan_mode,
+    "read_only_run_status": read_status,
+    "read_only_job_status": read_job_status,
+    "read_only_metrics": metrics(read_run),
+    "netops_run_status": netops_status,
+    "netops_job_status": netops_job_status,
+    "netops_metrics": metrics(netops_run) if include_netops_run else {},
+    "checks": checks,
+    "manual_review": {
+        "objective_understanding": None,
+        "environment_awareness": None,
+        "scope_choice_quality": None,
+        "evidence_conclusion_consistency": None,
+        "unnecessary_action_rate": None,
+        "reviewer_notes": "",
+    },
+}
+summary["overall_status"] = "ok" if all(bool(v) for v in checks.values()) else "error"
+
+pathlib.Path(summary_path).write_text(json.dumps(summary, indent=2, ensure_ascii=False), encoding="utf-8")
+print(json.dumps(summary, indent=2, ensure_ascii=False))
+PY
+
+  echo "[seed-codex] verify artifacts: ${run_dir}"
+
+  local overall_status
+  overall_status="$(python - "${summary_json}" <<'PY'
+import json
+import sys
+obj = json.load(open(sys.argv[1], "r", encoding="utf-8"))
+print(obj.get("overall_status") or "error")
+PY
+)"
+  if [[ "${overall_status}" != "ok" ]]; then
+    echo "[seed-codex] verify result: ${overall_status}" >&2
+    return 2
+  fi
+  echo "[seed-codex] verify result: ok"
+}
+
+
 main() {
   local cmd="${1:-help}"
   if [[ "$#" -gt 0 ]]; then
@@ -701,6 +1942,33 @@ main() {
     restart)
       cmd_down
       cmd_up
+      ;;
+    context)
+      cmd_context
+      ;;
+    chat)
+      cmd_ui "$@"
+      ;;
+    exec)
+      cmd_exec "$@"
+      ;;
+    plan)
+      cmd_plan "$@"
+      ;;
+    run)
+      cmd_run "$@"
+      ;;
+    probe-context)
+      cmd_probe_context "$@"
+      ;;
+    audit-runtime)
+      cmd_audit_runtime "$@"
+      ;;
+    verify)
+      cmd_verify "$@"
+      ;;
+    inspect)
+      cmd_inspect "$@"
       ;;
     status)
       cmd_status

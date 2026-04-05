@@ -69,6 +69,7 @@ def register_tools(app: FastMCP) -> None:
         attach_output_dir: str | None = None,
         attach_name_regex: str | None = None,
         policy_profile: str = "read_only",
+        visibility_mode: str = "runtime_full",
     ) -> str:
         """Compile a high-level OPS request into a SeedOps playbook."""
 
@@ -78,6 +79,7 @@ def register_tools(app: FastMCP) -> None:
             attach_output_dir=attach_output_dir,
             attach_name_regex=attach_name_regex,
             policy_profile=policy_profile,
+            visibility_mode=visibility_mode,
             follow_job=True,
             download_artifacts=False,
             artifacts_dir="./seedops_artifacts",
@@ -92,6 +94,7 @@ def register_tools(app: FastMCP) -> None:
         attach_output_dir: str | None = None,
         attach_name_regex: str | None = None,
         policy_profile: str = "read_only",
+        visibility_mode: str = "runtime_full",
         follow_job: bool = True,
         download_artifacts: bool = False,
         artifacts_dir: str = "./seedops_artifacts",
@@ -104,6 +107,7 @@ def register_tools(app: FastMCP) -> None:
             attach_output_dir=attach_output_dir,
             attach_name_regex=attach_name_regex,
             policy_profile=policy_profile,
+            visibility_mode=visibility_mode,
             follow_job=follow_job,
             download_artifacts=download_artifacts,
             artifacts_dir=artifacts_dir,
@@ -148,6 +152,7 @@ def register_tools(app: FastMCP) -> None:
         attach_output_dir: str | None = None,
         attach_name_regex: str | None = None,
         context_json: str = "{}",
+        visibility_mode: str = "runtime_full",
     ) -> str:
         """Open a task session and return missing inputs/confirmation requirements."""
 
@@ -158,6 +163,7 @@ def register_tools(app: FastMCP) -> None:
             attach_output_dir=attach_output_dir,
             attach_name_regex=attach_name_regex,
             context_json=context_json,
+            visibility_mode=visibility_mode,
             invoked_tool="seed_agent_task_begin",
         )
         return _json(result)
@@ -221,6 +227,7 @@ def register_tools(app: FastMCP) -> None:
         attach_output_dir: str | None = None,
         attach_name_regex: str | None = None,
         policy_profile: str = "read_only",
+        visibility_mode: str = "runtime_full",
     ) -> str:
         """Deprecated alias for seed_agent_plan."""
 
@@ -230,6 +237,7 @@ def register_tools(app: FastMCP) -> None:
             attach_output_dir=attach_output_dir,
             attach_name_regex=attach_name_regex,
             policy_profile=policy_profile,
+            visibility_mode=visibility_mode,
             follow_job=True,
             download_artifacts=False,
             artifacts_dir="./seedops_artifacts",
@@ -244,6 +252,7 @@ def register_tools(app: FastMCP) -> None:
         attach_output_dir: str | None = None,
         attach_name_regex: str | None = None,
         policy_profile: str = "read_only",
+        visibility_mode: str = "runtime_full",
         follow_job: bool = True,
         download_artifacts: bool = False,
         artifacts_dir: str = "./seedops_artifacts",
@@ -256,6 +265,7 @@ def register_tools(app: FastMCP) -> None:
             attach_output_dir=attach_output_dir,
             attach_name_regex=attach_name_regex,
             policy_profile=policy_profile,
+            visibility_mode=visibility_mode,
             follow_job=follow_job,
             download_artifacts=download_artifacts,
             artifacts_dir=artifacts_dir,

@@ -7,6 +7,7 @@ from pydantic import BaseModel, Field, model_validator
 
 PlannerMode = Literal["llm_primary", "template_fallback"]
 SeedAgentStatus = Literal["ok", "needs_input", "awaiting_confirmation", "blocked", "upstream_error", "timeout", "error"]
+VisibilityMode = Literal["runtime_full", "runtime_restricted"]
 
 
 class SeedAgentResponseBase(BaseModel):

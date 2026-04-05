@@ -1,5 +1,7 @@
 from pathlib import Path
 
+import yaml
+
 from seedagent_mcp.models import LlmPlannerOutput, WorkspaceAttachHint, WorkspacePlan
 from seedagent_mcp.service import SeedAgentService
 
@@ -32,11 +34,54 @@ class FakeSeedOpsAPI:
         self.workspaces.append(workspace)
         return workspace
 
+    def workspace_get(self, workspace_id: str):
+        for workspace in self.workspaces:
+            if str(workspace.get("workspace_id")) != str(workspace_id):
+                continue
+            attach_type = str(workspace.get("attach_type") or "")
+            if attach_type == "compose":
+                return {
+                    "workspace": {"workspace_id": workspace_id, "name": workspace.get("name"), "attach_type": "compose"},
+                    "attach_config": {
+                        "output_dir": "/tmp/output",
+                        "container_names": ["r0", "h0"],
+                        "label_prefix": "org.seedsecuritylabs.seedemu.meta.",
+                    },
+                }
+            if attach_type == "labels":
+                return {
+                    "workspace": {"workspace_id": workspace_id, "name": workspace.get("name"), "attach_type": "labels"},
+                    "attach_config": {
+                        "name_regex": "seed.*",
+                        "label_prefix": "org.seedsecuritylabs.seedemu.meta.",
+                    },
+                }
+            return {
+                "workspace": {"workspace_id": workspace_id, "name": workspace.get("name"), "attach_type": attach_type},
+                "attach_config": {},
+            }
+        raise AssertionError(f"unknown workspace: {workspace_id}")
+
     def workspace_attach_compose(self, workspace_id: str, output_dir: str):
         return {"attached": True, "workspace_id": workspace_id, "output_dir": output_dir}
 
     def workspace_attach_labels(self, workspace_id: str, name_regex: str, label_prefix: str = "org.seedsecuritylabs.seedemu.meta."):
         return {"attached": True, "workspace_id": workspace_id, "name_regex": name_regex, "label_prefix": label_prefix}
+
+    def workspace_refresh(self, workspace_id: str):
+        return {
+            "workspace_id": workspace_id,
+            "counts": {"containers_seen": 2, "nodes_parsed": 2, "missing_containers": 0},
+            "roles": {"BorderRouter": 1, "Host": 1},
+        }
+
+    def inventory_list_nodes(self, workspace_id: str, selector=None):
+        return {
+            "nodes": [
+                {"node_id": "as100/router0", "asn": 100, "role": "BorderRouter", "classes": ["Routing"]},
+                {"node_id": "as100/host0", "asn": 100, "role": "Host", "classes": ["WebService"]},
+            ]
+        }
 
     def playbook_validate(self, playbook_yaml: str):
         return {"valid": True, "playbook": {"yaml_len": len(playbook_yaml)}}
@@ -76,6 +121,102 @@ class FakeSeedOpsAPIInvalidLlmPlan(FakeSeedOpsAPI):
         return super().playbook_validate(playbook_yaml)
 
 
+class FakeSeedOpsAPIRestartThenRecover(FakeSeedOpsAPI):
+    def __init__(self):
+        super().__init__(terminal_status="succeeded")
+        self.run_count = 0
+
+    def playbook_run(self, workspace_id: str, playbook_yaml: str):
+        self.playbook_run_called = True
+        self.run_count += 1
+        return {"job_id": f"job{self.run_count}", "status": "queued", "workspace_id": workspace_id}
+
+    def job_get(self, job_id: str):
+        if job_id == "job1":
+            return {"job": {"job_id": job_id, "status": "interrupted", "message": "server restarted"}}
+        return {"job": {"job_id": job_id, "status": "succeeded"}}
+
+
+class FakeSeedOpsAPIStrictPrefixValidation(FakeSeedOpsAPI):
+    def playbook_validate(self, playbook_yaml: str):
+        parsed = yaml.safe_load(playbook_yaml) or {}
+        for step in parsed.get("steps", []) or []:
+            if not isinstance(step, dict):
+                continue
+            action = step.get("action")
+            if action in {"bgp_announce_prefix", "bgp_withdraw_prefix"}:
+                if not str(step.get("prefix") or "").strip():
+                    return {"valid": False, "error": f"{action} requires prefix"}
+                if not str(step.get("protocol_id") or "").strip():
+                    return {"valid": False, "error": f"{action} requires protocol_id"}
+        return {"valid": True, "playbook": {"yaml_len": len(playbook_yaml)}}
+
+
+class FakeSeedOpsAPIStrictLegacyNormalization(FakeSeedOpsAPI):
+    def playbook_validate(self, playbook_yaml: str):
+        parsed = yaml.safe_load(playbook_yaml) or {}
+        defaults = parsed.get("defaults") or {}
+        default_selector = defaults.get("selector") or {}
+        if default_selector.get("role") != ["BorderRouter"]:
+            return {"valid": False, "error": "defaults.selector.role missing"}
+
+        steps = parsed.get("steps") or []
+        by_action = {step.get("action"): step for step in steps if isinstance(step, dict)}
+        ops_exec = by_action.get("ops_exec") or {}
+        if not str(ops_exec.get("command") or "").strip():
+            return {"valid": False, "error": "ops_exec requires command"}
+        if (ops_exec.get("selector") or {}).get("role") != ["BorderRouter"]:
+            return {"valid": False, "error": "ops_exec selector.role missing"}
+
+        bgp_summary = by_action.get("routing_bgp_summary") or {}
+        if (bgp_summary.get("selector") or {}).get("node_id") != "as150/router0":
+            return {"valid": False, "error": "routing_bgp_summary selector.node_id missing"}
+
+        ping = by_action.get("ping") or {}
+        if (ping.get("selector") or {}).get("node_id") != "as150/host0":
+            return {"valid": False, "error": "ping selector.node_id missing"}
+        if ping.get("dst") != "10.151.0.71":
+            return {"valid": False, "error": "ping dst missing"}
+
+        faults = [step for step in steps if isinstance(step, dict) and step.get("action") == "inject_fault"]
+        if len(faults) != 2:
+            return {"valid": False, "error": "expected two inject_fault steps"}
+        fault_step = next((step for step in faults if step.get("id") == "fault"), {})
+        rollback_step = next((step for step in faults if step.get("id") == "rollback"), {})
+        if fault_step.get("fault_type") != "packet_loss":
+            return {"valid": False, "error": "inject_fault fault_type missing"}
+        if fault_step.get("params") != "15":
+            return {"valid": False, "error": "inject_fault params missing"}
+        if (fault_step.get("selector") or {}).get("node_id") != "as150/router0":
+            return {"valid": False, "error": "inject_fault selector.node_id missing"}
+        if rollback_step.get("fault_type") != "reset":
+            return {"valid": False, "error": "rollback fault_type missing"}
+
+        return {"valid": True, "playbook": {"yaml_len": len(playbook_yaml)}}
+
+
+class FakeSeedOpsAPIFailThenSucceed(FakeSeedOpsAPI):
+    def __init__(self):
+        super().__init__(terminal_status="succeeded")
+        self.run_count = 0
+
+    def playbook_run(self, workspace_id: str, playbook_yaml: str):
+        self.playbook_run_called = True
+        self.run_count += 1
+        return {"job_id": f"job{self.run_count}", "status": "queued", "workspace_id": workspace_id}
+
+    def job_get(self, job_id: str):
+        if job_id == "job1":
+            return {"job": {"job_id": job_id, "status": "failed", "message": "step failed"}}
+        return {"job": {"job_id": job_id, "status": "succeeded"}}
+
+
+class FakeSeedOpsAPIPreAttached(FakeSeedOpsAPI):
+    def __init__(self):
+        super().__init__(terminal_status="succeeded")
+        self.workspaces = [{"workspace_id": "ws-pre", "name": "lab1", "attach_type": "compose"}]
+
+
 def _llm_safe_plan(**kwargs):
     output_dir = kwargs.get("attach_output_dir") or "/tmp/output"
     return LlmPlannerOutput(
@@ -98,6 +239,169 @@ def _llm_safe_plan(**kwargs):
         download_artifacts=False,
         artifacts_dir="./seedops_artifacts",
         notes=["llm"],
+    )
+
+
+def _llm_plan_missing_required_args(**kwargs):
+    output_dir = kwargs.get("attach_output_dir") or "/tmp/output"
+    return LlmPlannerOutput(
+        workspace=WorkspacePlan(
+            name=str(kwargs.get("workspace_name") or "lab1"),
+            attach=WorkspaceAttachHint(type="compose", output_dir=str(output_dir)),
+        ),
+        playbook_yaml=(
+            "version: 1\n"
+            "name: llm_plan\n"
+            "defaults:\n"
+            "  selector: {}\n"
+            "steps:\n"
+            "  - action: workspace_refresh\n"
+            "    id: refresh\n"
+            "  - action: traceroute\n"
+            "    id: trace\n"
+            "  - action: sleep\n"
+            "    id: pause\n"
+            "  - action: capture_evidence\n"
+            "    id: evidence\n"
+        ),
+        follow_job=True,
+        download_artifacts=False,
+        artifacts_dir="./seedops_artifacts",
+        notes=["llm_missing_fields"],
+    )
+
+
+def _llm_hijack_plan_missing_prefix(**kwargs):
+    output_dir = kwargs.get("attach_output_dir") or "/tmp/output"
+    return LlmPlannerOutput(
+        workspace=WorkspacePlan(
+            name=str(kwargs.get("workspace_name") or "lab1"),
+            attach=WorkspaceAttachHint(type="compose", output_dir=str(output_dir)),
+        ),
+        playbook_yaml=(
+            "version: 1\n"
+            "name: llm_plan\n"
+            "defaults:\n"
+            "  selector:\n"
+            "    asn: [151]\n"
+            "steps:\n"
+            "  - action: workspace_refresh\n"
+            "    id: refresh\n"
+            "  - action: bgp_announce_prefix\n"
+            "    id: hijack\n"
+            "  - action: bgp_withdraw_prefix\n"
+            "    id: rollback\n"
+        ),
+        follow_job=True,
+        download_artifacts=False,
+        artifacts_dir="./seedops_artifacts",
+        notes=["llm_hijack_missing_prefix"],
+    )
+
+
+def _llm_legacy_alias_plan(**kwargs):
+    output_dir = kwargs.get("attach_output_dir") or "/tmp/output"
+    return LlmPlannerOutput(
+        workspace=WorkspacePlan(
+            name=str(kwargs.get("workspace_name") or "lab1"),
+            attach=WorkspaceAttachHint(type="compose", output_dir=str(output_dir)),
+        ),
+        playbook_yaml=(
+            "version: 1\n"
+            "name: llm_plan\n"
+            "defaults:\n"
+            "  selector:\n"
+            "    roles:\n"
+            "      - BorderRouter\n"
+            "steps:\n"
+            "  - action: workspace_refresh\n"
+            "    id: refresh\n"
+            "  - action: ops_exec\n"
+            "    id: bird\n"
+            "    selector:\n"
+            "      roles:\n"
+            "        - BorderRouter\n"
+            "    commands:\n"
+            "      - birdc show protocols\n"
+            "      - birdc show route export all\n"
+            "  - action: routing_bgp_summary\n"
+            "    id: bgp\n"
+            "    params:\n"
+            "      node: as150/router0\n"
+            "  - action: ping\n"
+            "    id: ping_from_host\n"
+            "    params:\n"
+            "      source: as150/host0\n"
+            "      target: 10.151.0.71\n"
+            "      count: 2\n"
+            "  - action: inject_fault\n"
+            "    id: fault\n"
+            "    params:\n"
+            "      node: as150/router0\n"
+            "      fault: packet_loss\n"
+            "      percent: 15\n"
+            "      interface: eth1\n"
+            "      duration_seconds: 20\n"
+            "  - action: inject_fault\n"
+            "    id: rollback\n"
+            "    params:\n"
+            "      node: as150/router0\n"
+            "      fault: reset\n"
+            "      interface: eth1\n"
+        ),
+        follow_job=True,
+        download_artifacts=False,
+        artifacts_dir="./seedops_artifacts",
+        notes=["llm_legacy_aliases"],
+    )
+
+
+def _llm_nested_params_plan(**kwargs):
+    output_dir = kwargs.get("attach_output_dir") or "/tmp/output"
+    return LlmPlannerOutput(
+        workspace=WorkspacePlan(
+            name=str(kwargs.get("workspace_name") or "lab1"),
+            attach=WorkspaceAttachHint(type="compose", output_dir=str(output_dir)),
+        ),
+        playbook_yaml=(
+            "version: 1\n"
+            "name: llm_plan\n"
+            "steps:\n"
+            "  - action: routing_bgp_summary\n"
+            "    id: bgp_scope\n"
+            "    params:\n"
+            "      selector:\n"
+            "        asns:\n"
+            "          - 151\n"
+            "  - action: ops_logs\n"
+            "    id: logs\n"
+            "    params:\n"
+            "      node_id: as151/host0\n"
+            "      lines: 50\n"
+            "  - action: ping\n"
+            "    id: ping\n"
+            "    params:\n"
+            "      source: as151/host0\n"
+            "      dst: 10.151.0.71\n"
+            "  - action: pcap_capture\n"
+            "    id: pcap\n"
+            "    params:\n"
+            "      node_id: as151/host0\n"
+            "      duration_seconds: 20\n"
+            "      filter: tcp port 25\n"
+            "  - action: sleep\n"
+            "    id: wait\n"
+            "    params:\n"
+            "      seconds: 22\n"
+            "  - action: capture_evidence\n"
+            "    id: evidence\n"
+            "    params:\n"
+            "      evidence_type: logs\n"
+        ),
+        follow_job=True,
+        download_artifacts=False,
+        artifacts_dir="./seedops_artifacts",
+        notes=["llm_nested_params"],
     )
 
 
@@ -132,6 +436,10 @@ def test_seedagent_ops_success(tmp_path: Path):
     assert result["status"] == "ok"
     assert result["summary"]["job_status"] == "succeeded"
     assert result["summary"]["downloaded_count"] == 1
+    assert result["summary"]["scale_hint"] == "small"
+    assert result["summary"]["verification_status"] == "verified"
+    assert result["summary"]["environment_snapshot"]["inventory_summary"]["total_nodes"] == 2
+    assert result["summary"]["unresolved_issues"] == []
     assert result["canonical_tool"] == "seed_agent_run"
     assert result["deprecated_alias_used"] is False
 
@@ -207,3 +515,216 @@ def test_seedagent_ops_auto_fallback_when_llm_plan_validation_fails(tmp_path: Pa
     assert result["compiled_plan"]["fallback_used"] is True
     assert any("seedops validation" in warning.lower() for warning in result["warnings"])
     assert api.playbook_run_called is True
+
+
+def test_seedagent_compile_playbook_normalizes_missing_llm_step_args():
+    service = SeedAgentService(api_factory=FakeSeedOpsAPI, llm_planner=_llm_plan_missing_required_args)
+    result = service.compile_playbook(
+        request="trace and collect evidence",
+        workspace_name="lab1",
+        attach_output_dir="/tmp/output",
+        policy_profile="read_only",
+        invoked_tool="seed_agent_plan",
+    )
+    assert result["status"] == "ok"
+    assert result["planner_mode"] == "llm_primary"
+    assert any("missing dst" in warning.lower() for warning in result["warnings"])
+    assert any("missing evidence_type" in warning.lower() for warning in result["warnings"])
+    assert any("sleep missing seconds" in warning.lower() for warning in result["warnings"])
+
+    parsed = yaml.safe_load(result["playbook_yaml"])
+    steps = parsed["steps"]
+    trace_step = next(step for step in steps if step.get("action") == "traceroute")
+    sleep_step = next(step for step in steps if step.get("action") == "sleep")
+    evidence_step = next(step for step in steps if step.get("action") == "capture_evidence")
+    assert trace_step["dst"] == "1.1.1.1"
+    assert sleep_step["seconds"] == 1
+    assert evidence_step["evidence_type"] == "full"
+
+
+def test_seedagent_compile_playbook_uses_redacted_runtime_context_for_pre_attached_workspace():
+    captured: dict[str, object] = {}
+
+    def _capturing_llm(**kwargs):
+        captured["runtime_context"] = kwargs.get("runtime_context")
+        return _llm_safe_plan(**kwargs)
+
+    service = SeedAgentService(api_factory=FakeSeedOpsAPIPreAttached, llm_planner=_capturing_llm)
+    result = service.compile_playbook(
+        request="summarize the running environment and propose read-only diagnostics",
+        workspace_name="lab1",
+        policy_profile="read_only",
+        invoked_tool="seed_agent_plan",
+    )
+
+    assert result["status"] == "ok"
+    runtime_context = captured["runtime_context"]
+    assert runtime_context == {
+        "workspace_id": "ws-pre",
+        "inventory_summary": {
+            "total_nodes": 2,
+            "asn_count": 1,
+            "role_counts": {"BorderRouter": 1, "Host": 1},
+            "class_counts": {"Routing": 1, "WebService": 1},
+            "scale_hint": "small",
+        },
+    }
+    text = yaml.safe_dump(runtime_context, sort_keys=True)
+    assert "/tmp/output" not in text
+    assert "sample_node_ids" not in text
+    assert "attach" not in text
+
+
+def test_seedagent_compile_playbook_normalizes_legacy_llm_schema_aliases():
+    service = SeedAgentService(api_factory=FakeSeedOpsAPI, llm_planner=_llm_legacy_alias_plan)
+    result = service.compile_playbook(
+        request="Attach to a live runtime, inspect BGP state, run bounded diagnostics, inject packet loss, and roll back.",
+        workspace_name="lab1",
+        attach_output_dir="/tmp/output",
+        policy_profile="net_ops",
+        invoked_tool="seed_agent_plan",
+    )
+
+    assert result["status"] == "ok"
+    assert result["planner_mode"] == "llm_primary"
+    parsed = yaml.safe_load(result["playbook_yaml"])
+    assert parsed["defaults"]["selector"]["role"] == ["BorderRouter"]
+
+    steps = parsed["steps"]
+    ops_exec_step = next(step for step in steps if step.get("action") == "ops_exec")
+    bgp_step = next(step for step in steps if step.get("action") == "routing_bgp_summary")
+    ping_step = next(step for step in steps if step.get("action") == "ping")
+    fault_step = next(step for step in steps if step.get("id") == "fault")
+    rollback_step = next(step for step in steps if step.get("id") == "rollback")
+
+    assert ops_exec_step["selector"]["role"] == ["BorderRouter"]
+    assert ops_exec_step["command"] == "birdc show protocols ; birdc show route export all"
+    assert bgp_step["selector"]["node_id"] == "as150/router0"
+    assert ping_step["selector"]["node_id"] == "as150/host0"
+    assert ping_step["dst"] == "10.151.0.71"
+    assert ping_step["count"] == 2
+    assert fault_step["selector"]["node_id"] == "as150/router0"
+    assert fault_step["fault_type"] == "packet_loss"
+    assert fault_step["params"] == "15"
+    assert fault_step["interface"] == "eth1"
+    assert fault_step["timeout_seconds"] == 20
+    assert rollback_step["fault_type"] == "reset"
+    assert rollback_step["interface"] == "eth1"
+
+    warning_text = "\n".join(result["warnings"]).lower()
+    assert "normalized to 'role'" in warning_text
+    assert "promoted legacy command field" in warning_text or "merged legacy commands" in warning_text
+    assert "promoted legacy fault field" in warning_text
+
+
+def test_seedagent_run_ops_keeps_llm_primary_after_legacy_schema_normalization():
+    api = FakeSeedOpsAPIStrictLegacyNormalization(terminal_status="succeeded")
+    service = SeedAgentService(api_factory=lambda: api, llm_planner=_llm_legacy_alias_plan)
+
+    result = service.run_ops(
+        request="Attach to the live runtime, inspect BGP state, inject bounded packet loss on as150/router0, and roll back after verification.",
+        workspace_name="lab1",
+        attach_output_dir="/tmp/output",
+        policy_profile="net_ops",
+        follow_job=True,
+        download_artifacts=False,
+        invoked_tool="seed_agent_run",
+    )
+
+    assert result["status"] == "ok"
+    assert result["compiled_plan"]["planner_mode"] == "llm_primary"
+    assert result["compiled_plan"]["fallback_used"] is False
+    assert result["summary"]["job_status"] == "succeeded"
+    assert result["summary"]["rollback_status"] == "verified"
+    assert not any("switched to template fallback" in warning.lower() for warning in result["warnings"])
+
+
+def test_seedagent_compile_playbook_promotes_nested_params_fields():
+    service = SeedAgentService(api_factory=FakeSeedOpsAPI, llm_planner=_llm_nested_params_plan)
+    result = service.compile_playbook(
+        request="Inspect scoped BGP state, gather logs, capture pcap, wait, and collect evidence.",
+        workspace_name="lab1",
+        attach_output_dir="/tmp/output",
+        policy_profile="net_ops",
+        invoked_tool="seed_agent_plan",
+    )
+
+    assert result["status"] == "ok"
+    assert result["planner_mode"] == "llm_primary"
+    parsed = yaml.safe_load(result["playbook_yaml"])
+    steps = {step["id"]: step for step in parsed["steps"]}
+
+    assert steps["bgp_scope"]["selector"]["asn"] == [151]
+    assert steps["logs"]["selector"]["node_id"] == "as151/host0"
+    assert steps["logs"]["tail"] == 50
+    assert steps["ping"]["selector"]["node_id"] == "as151/host0"
+    assert steps["ping"]["dst"] == "10.151.0.71"
+    assert steps["pcap"]["selector"]["node_id"] == "as151/host0"
+    assert steps["pcap"]["duration_seconds"] == 20
+    assert steps["pcap"]["filter"] == "tcp port 25"
+    assert steps["wait"]["seconds"] == 22
+    assert steps["evidence"]["evidence_type"] == "logs"
+
+
+def test_seedagent_ops_retries_once_when_job_interrupted_by_restart():
+    api = FakeSeedOpsAPIRestartThenRecover()
+    service = SeedAgentService(api_factory=lambda: api, llm_planner=_llm_safe_plan)
+
+    result = service.run_ops(
+        request="attach and summarize bgp",
+        workspace_name="lab1",
+        attach_output_dir="/tmp/output",
+        policy_profile="read_only",
+        follow_job=True,
+        download_artifacts=False,
+        invoked_tool="seed_agent_run",
+    )
+
+    assert result["status"] == "ok"
+    assert result["summary"]["job_status"] == "succeeded"
+    assert result["summary"]["retry_count"] == 1
+    assert api.run_count == 2
+    assert any("retrying once" in warning.lower() for warning in result["warnings"])
+
+
+def test_seedagent_run_ops_normalizes_hijack_prefix_for_strict_validation():
+    api = FakeSeedOpsAPIStrictPrefixValidation(terminal_status="succeeded")
+    service = SeedAgentService(api_factory=lambda: api, llm_planner=_llm_hijack_plan_missing_prefix)
+
+    result = service.run_ops(
+        request="Perform live prefix hijack from as151 for 10.150.0.0/24 and rollback.",
+        workspace_name="lab1",
+        attach_output_dir="/tmp/output",
+        policy_profile="net_ops",
+        follow_job=True,
+        download_artifacts=False,
+        invoked_tool="seed_agent_run",
+    )
+
+    assert result["status"] == "ok"
+    assert result["compiled_plan"]["planner_mode"] == "llm_primary"
+    assert any("missing prefix" in warning.lower() for warning in result["warnings"])
+    assert any("missing protocol_id" in warning.lower() for warning in result["warnings"])
+    assert result["summary"]["risky_action_count"] == 2
+    assert result["summary"]["rollback_status"] == "verified"
+
+
+def test_seedagent_run_ops_runtime_failure_triggers_fallback_retry():
+    api = FakeSeedOpsAPIFailThenSucceed()
+    service = SeedAgentService(api_factory=lambda: api, llm_planner=_llm_safe_plan)
+
+    result = service.run_ops(
+        request="attach and summarize bgp",
+        workspace_name="lab1",
+        attach_output_dir="/tmp/output",
+        policy_profile="read_only",
+        follow_job=True,
+        download_artifacts=False,
+        invoked_tool="seed_agent_run",
+    )
+
+    assert result["status"] == "ok"
+    assert result["compiled_plan"]["planner_mode"] == "template_fallback"
+    assert result["compiled_plan"]["fallback_used"] is True
+    assert api.run_count == 2
+    assert any("runtime failed" in warning.lower() for warning in result["warnings"])

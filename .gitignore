@@ -4,3 +4,4 @@ __pycache__/
 .codex-seed-agent/
 .run_logs/
 .seed-agent-runtime/
+task_sessions.db

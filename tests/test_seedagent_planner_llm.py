@@ -82,3 +82,39 @@ def test_compile_llm_plan_schema_validation_raises(monkeypatch):
             policy_profile="read_only",
             capabilities={},
         )
+
+
+def test_compile_llm_plan_prompt_uses_redacted_runtime_context(monkeypatch):
+    captured = {}
+
+    def _capture(messages):
+        captured["messages"] = messages
+        return _valid_payload()
+
+    monkeypatch.setattr(planner_llm, "get_completion", _capture)
+
+    planner_llm.compile_llm_plan(
+        request="summarize routing state",
+        workspace_name="lab1",
+        attach_output_dir=None,
+        attach_name_regex=None,
+        policy_profile="read_only",
+        capabilities={"supported_actions": ["routing_protocol_summary", "routing_looking_glass"]},
+        runtime_context={
+            "workspace_id": "ws1",
+            "inventory_summary": {
+                "total_nodes": 12,
+                "asn_count": 4,
+                "role_counts": {"Router": 6},
+                "class_counts": {"Routing": 6},
+                "scale_hint": "medium",
+            },
+        },
+    )
+
+    prompt = captured["messages"][0]["content"]
+    assert "redacted" in prompt
+    assert "routing_protocol_summary" in prompt
+    assert "routing_looking_glass" in prompt
+    assert "/tmp/output" not in prompt
+    assert "sample_node_ids" not in prompt

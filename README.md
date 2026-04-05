@@ -62,6 +62,16 @@ At minimum, prepare:
 
 ### 3) Bring up SeedOps + SeedAgent (one command)
 
+Preferred public entrypoint from the integrated repo root:
+
+```bash
+cd /path/to/seed-email-service
+scripts/seed-codex up
+scripts/seed-codex ui
+```
+
+Subrepo-local entrypoint remains available for development:
+
 ```bash
 ./scripts/seed-codex up
 ```
@@ -76,18 +86,27 @@ The unified launcher:
 ### 4) Launch Codex UI (same command family)
 
 ```bash
+./scripts/seed-codex chat
+
+# same as chat:
 ./scripts/seed-codex ui
+
+# If codex is not in PATH:
+SEED_CODEX_BIN=/absolute/path/to/codex ./scripts/seed-codex chat
 ```
 
 Useful subcommands:
 
 - `./scripts/seed-codex status`
+- `./scripts/seed-codex plan "Attach and summarize BGP health"`
+- `./scripts/seed-codex run "Attach and refresh inventory then collect key evidence"`
+- `./scripts/seed-codex verify --include-netops-run off`
 - `./scripts/seed-codex logs seedagent`
 - `./scripts/seed-codex down`
 
 ---
 
-## Production Usage (no showcase flow)
+## Production Closed-Loop Usage
 
 This is the normal daily workflow for operating real running labs.
 
@@ -125,27 +144,46 @@ cd "${SEED_REPO_ROOT}/subrepos/seed-agent"
 ./scripts/seed-codex status
 ```
 
+### 3.1) One-command closed-loop verification (recommended before daily ops)
+
+```bash
+cd "${SEED_REPO_ROOT}/subrepos/seed-agent"
+./scripts/seed-codex verify \
+  --attach-output-dir "${SEED_REPO_ROOT}/mcp-server/output_e2e_demo" \
+  --ops-policy net_ops \
+  --include-task-catalog on \
+  --include-netops-run on
+```
+
+The command runs:
+
+- policy gate probes (`seed_agent_policy_check`, safe + risky)
+- read-only planning/execution probes (`seed_agent_plan` + `seed_agent_run`)
+- optional net_ops execution probe (`seed_agent_run --policy net_ops`)
+
+and writes a JSON summary under `/tmp/seed-codex-verify/<timestamp>/summary.json`, with `overall_status=ok|error`.
+
 ### 4) Maintenance/operations via natural language
 
 ```bash
 export SEED_MCP_CLIENT_MODE=http
 export SEED_MCP_URL=http://127.0.0.1:8000/mcp
 python main.py "Attach to ${SEED_REPO_ROOT}/mcp-server/output_e2e_demo and refresh inventory, summarize BGP and key logs"
+
+# CLI-callable equivalent (auto attach detection, fewer params)
+./scripts/seed-codex run "refresh inventory, summarize BGP and key logs"
 ```
 
-### 5) Controlled experiment with confirmation gate
+### 5) Task-gated operation flow (optional)
 
 ```bash
-cd "${SEED_REPO_ROOT}"
-export SEED_AGENT_MCP_URL=http://127.0.0.1:8100/mcp
-export SEED_AGENT_MCP_TOKEN=your-seedagent-token
-
-examples/agent-missions/run_task_demo.sh \
-  --task RS_B29_FAULT_IMPACT_ABLATION \
-  --objective "Run controlled packet loss ablation and rollback" \
-  --attach-output-dir examples/internet/B29_email_dns/output \
-  --risk on \
-  --confirm-token YES_RUN_DYNAMIC_FAULTS
+cd "${SEED_REPO_ROOT}/subrepos/seed-agent"
+./scripts/seed-codex mission list
+./scripts/seed-codex mission start \
+  --task TS_B00_BGP_FLAP_ROOTCAUSE \
+  --objective "Diagnose instability and return verified recovery evidence" \
+  --attach-output-dir "${SEED_REPO_ROOT}/mcp-server/output_e2e_demo"
+# then follow mission reply/execute/status as prompted
 ```
 
 ### 6) Stop services
@@ -253,7 +291,12 @@ This repository ships a dedicated Codex profile (`seed_codex_ops`) with:
 Unified entrypoint (`scripts/seed-codex`) supports:
 
 - `up`: start SeedOps + SeedAgent + render project config
-- `ui`: run `codex --profile seed_codex_ops` with project-scoped `CODEX_HOME`
+- `chat`: interactive Codex session (recommended default, alias of `ui`)
+- `plan`: compile plan from one request string
+- `run`: execute one request string with sensible defaults
+- `ui`: run Codex with `seed_codex_ops` profile and project-scoped `CODEX_HOME`
+  - lookup order: `SEED_CODEX_BIN` -> `codex` in `PATH` -> VSCode extension bundled binary
+- `verify`: closed-loop capability probe (policy gate + planning + execution)
 - `status` / `logs` / `down`: daily ops lifecycle
 - `mission`: task-engine workflow (`list/start/reply/execute/status`)
 

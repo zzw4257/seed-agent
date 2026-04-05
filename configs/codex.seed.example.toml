@@ -6,22 +6,39 @@
 profile = "seed_codex_ops"
 hide_agent_reasoning = true
 
-developer_instructions = """你是 seed-codex（Seed-Agent 项目特化模式）。
+developer_instructions = """你是 seed-codex（Seed-Agent 项目特化模式，Codex 是交互壳，Seed-Agent 是行为核心）。
+
+启动轮次（每次新会话第一条回复）：
+A) 先给“运行态上下文卡片”，仅基于当前可达服务和运行网络，不做全仓深扫；
+B) 优先确认 SeedAgent MCP / SeedOps MCP 可达性、可用高层工具、默认策略；
+C) 若目标涉及在线操作但缺少 attach/workspace，先追问最小缺失字段，不猜路径；
+D) 禁止写死演示环境信息（如固定 baseline、固定绝对路径、固定端口）。
 
 执行与交互约束：
-1) 优先调用高层工具 `seed_agent_run` / `seed_agent_plan`；
-2) 多轮目标优先走任务接口：`seed_agent_task_begin/reply/execute/status`；
+1) 主路径优先高层工具 `seed_agent_run` / `seed_agent_plan`；
+2) 多轮目标优先任务接口：`seed_agent_task_begin/reply/execute/status`；
 3) `seedops_*` 仅用于只读调试与定位，不作为默认主路径；
-4) 默认策略是 read_only，涉及写操作或破坏性动作时先调用 `seed_agent_policy_check`；
-5) 若信息不足（如缺少 attach 参数），明确返回缺失字段并给下一步最小命令；
-6) 输出用中文、简洁、结构化，优先给可执行结论与下一步。
+4) 默认策略 read_only，涉及写操作或破坏性动作先调用 `seed_agent_policy_check` 并触发确认门；
+5) 输出中文、简洁、结构化，必须给出可执行下一步和证据路径。
 """
+
+model_provider = "right_code"
+model = "gpt-5.3-codex"
+model_reasoning_effort = "high"
+disable_response_storage = true
+personality = "pragmatic"
+
+[model_providers.right_code]
+name = "right_code"
+base_url = "https://www.right.codes/codex/v1"
+wire_api = "responses"
+requires_openai_auth = true
 
 [profiles.seed_codex_ops]
 approval_policy = "on-request"
 sandbox_mode = "workspace-write"
 personality = "pragmatic"
-model_reasoning_effort = "medium"
+model_reasoning_effort = "high"
 model_verbosity = "low"
 web_search = "disabled"
 

@@ -6,11 +6,38 @@ Supported modes:
 """
 
 import asyncio
-import sys
 import os
+import sys
 import threading
+import importlib.util
+from urllib import error as urllib_error
+from urllib import request as urllib_request
+from pathlib import Path
 from typing import Dict, List, Any, Optional
 from dataclasses import dataclass, field
+
+
+_DIRECT_STATIC_PREFERRED_TOOLS = {
+    "create_as",
+    "create_ix",
+    "create_node",
+    "connect_nodes",
+    "connect_to_ix",
+    "enable_routing_layers",
+    "configure_direct_peering",
+    "configure_ix_peering",
+    "install_service",
+    "install_email_service",
+    "list_email_providers",
+    "render_simulation",
+    "compile_simulation",
+    "build_images",
+    "start_simulation",
+    "stop_simulation",
+    "export_topology",
+    "export_python_script",
+    "get_topology_summary",
+}
 
 
 @dataclass
@@ -21,6 +48,87 @@ class ToolInfo:
     parameters: Dict[str, Any] = field(default_factory=dict)
     required_params: List[str] = field(default_factory=list)
     param_order: List[str] = field(default_factory=list)
+
+
+def _format_exc(exc: Exception) -> str:
+    """Return a readable exception message even when str(exc) is empty."""
+    msg = str(exc).strip()
+    if msg:
+        return msg
+    return repr(exc)
+
+
+def _probe_http_auth(url: str, token: str, *, timeout_seconds: float = 2.0) -> tuple[Optional[int], str]:
+    """Probe MCP HTTP auth with a simple GET.
+
+    FastMCP endpoints often return 400/406 for a valid token without a full
+    session handshake, while invalid tokens return 401. That is enough to turn
+    opaque CancelledError failures into actionable auth diagnostics.
+    """
+    if not url:
+        return None, ""
+
+    headers = {}
+    if token:
+        headers["Authorization"] = f"Bearer {token}"
+
+    req = urllib_request.Request(url, headers=headers, method="GET")
+    try:
+        with urllib_request.urlopen(req, timeout=timeout_seconds) as resp:
+            body = resp.read().decode("utf-8", errors="replace")
+            return getattr(resp, "status", 200), body[:240]
+    except urllib_error.HTTPError as exc:
+        try:
+            body = exc.read().decode("utf-8", errors="replace")
+        except Exception:
+            body = ""
+        return exc.code, body[:240]
+    except Exception as exc:
+        return None, _format_exc(exc)
+
+
+def _explain_http_mcp_failure(url: str, token: str, exc: Exception, *, phase: str) -> str:
+    """Add auth/session hints to opaque MCP transport failures."""
+    message = _format_exc(exc)
+    status_code, probe_detail = _probe_http_auth(url, token)
+    if status_code == 401:
+        return (
+            f"{message}; probable invalid bearer token for {url} during {phase} "
+            f"(auth probe returned HTTP 401 Unauthorized)"
+        )
+    if status_code in {400, 406}:
+        return (
+            f"{message}; MCP auth probe reached {url} during {phase} "
+            f"(HTTP {status_code}), so the token was accepted and the failure is inside session setup/call flow"
+        )
+    if probe_detail:
+        return f"{message}; auth probe detail during {phase}: {probe_detail}"
+    return message
+
+
+def _discover_seed_mcp_server_dir() -> str:
+    """Resolve the integrated-repo `mcp-server` directory."""
+    env_dir = (os.environ.get("SEED_MCP_SERVER_DIR") or "").strip()
+    candidates: list[Path] = []
+    if env_dir:
+        candidates.append(Path(env_dir).expanduser())
+
+    here = Path(__file__).resolve()
+    for parent in here.parents:
+        candidates.append(parent / "mcp-server")
+        candidates.append(parent / "seed-email-service" / "mcp-server")
+
+    seen: set[str] = set()
+    for candidate in candidates:
+        resolved = candidate.resolve()
+        key = str(resolved)
+        if key in seen:
+            continue
+        seen.add(key)
+        if resolved.is_dir() and (resolved / "server.py").is_file():
+            return key
+
+    return str((Path(__file__).resolve().parents[3] / "mcp-server").resolve())
 
 
 class DirectMCPClient:
@@ -36,13 +144,12 @@ class DirectMCPClient:
         Args:
             server_path: Path to the mcp-server directory.
         """
-        self.server_path = server_path or os.path.abspath(
-            os.path.join(os.path.dirname(__file__), 
-                        "../../seed-email-service/mcp-server")
-        )
+        self.server_path = os.path.abspath(server_path or _discover_seed_mcp_server_dir())
         self._tools: Dict[str, callable] = {}
         self._tool_info: Dict[str, ToolInfo] = {}
+        self._dynamic_tool_names: set[str] = set()
         self._connected = False
+        self._server_module = None
         
     def connect(self) -> None:
         """Connect by importing the server module."""
@@ -57,7 +164,20 @@ class DirectMCPClient:
             
         # Import the server module
         try:
-            import server as seed_server
+            server_file = os.path.join(self.server_path, "server.py")
+            if not os.path.isfile(server_file):
+                raise ImportError(f"server.py not found under {self.server_path}")
+
+            module_name = "_seed_mcp_server_direct"
+            seed_server = sys.modules.get(module_name)
+            if seed_server is None:
+                spec = importlib.util.spec_from_file_location(module_name, server_file)
+                if spec is None or spec.loader is None:
+                    raise ImportError(f"failed to load module spec from {server_file}")
+                seed_server = importlib.util.module_from_spec(spec)
+                sys.modules[module_name] = seed_server
+                spec.loader.exec_module(seed_server)
+
             self._server_module = seed_server
 
             # ORIGINAL STATIC MAPPING
@@ -116,6 +236,7 @@ class DirectMCPClient:
             
             # Initialize tools dict with static map
             self._tools = static_tools.copy()
+            self._dynamic_tool_names = set()
             
             # Build tool info with INSPECTION
             import inspect
@@ -148,7 +269,10 @@ class DirectMCPClient:
             # Load Dynamic Tools (Operational capabilities)
             self._discover_dynamic_tools()
             
-            print(f"[DirectMCPClient] Connected. Loaded {len(self._tools)} tools ({len(self._tools) - len(static_tools)} dynamic).")
+            print(
+                f"[DirectMCPClient] Connected. Loaded {len(self._tools)} tools "
+                f"({len(self._dynamic_tool_names)} dynamic)."
+            )
             self._connected = True
             
         except ImportError as e:
@@ -166,8 +290,8 @@ class DirectMCPClient:
             server_tools = asyncio.run(self._mcp_server.list_tools())
             
             for tool in server_tools:
-                # Skip if already loaded statically (prefer static for core)
-                if tool.name in self._tools:
+                # Keep direct static calls only for the construction/build surface.
+                if tool.name in self._tools and tool.name in _DIRECT_STATIC_PREFERRED_TOOLS:
                     continue
                     
                 # Create wrapper for dynamic call
@@ -178,6 +302,7 @@ class DirectMCPClient:
                     return wrapper
                 
                 self._tools[tool.name] = make_wrapper(tool.name)
+                self._dynamic_tool_names.add(tool.name)
                 
                 # Extract schema info
                 schema = tool.inputSchema or {}
@@ -206,24 +331,46 @@ class DirectMCPClient:
             # agent logic is typically sync (LangGraph nodes are sync functions in this repo)
             
             result = asyncio.run(self._mcp_server.call_tool(tool_name, arguments=arguments))
-            
-            # Format result
+
+            # Normalize different FastMCP return shapes across versions:
+            # - object with `.content`
+            # - tuple(payload, metadata)
+            # - list[TextContent]
+            blocks = None
+            if hasattr(result, "content"):
+                blocks = getattr(result, "content")
+            elif isinstance(result, tuple) and result:
+                head = result[0]
+                if hasattr(head, "content"):
+                    blocks = getattr(head, "content")
+                elif isinstance(head, list):
+                    blocks = head
+            elif isinstance(result, list):
+                blocks = result
+
             output = []
-            if hasattr(result, 'content'):
-                for item in result.content:
-                    if item.type == 'text':
-                        output.append(item.text)
-                    elif item.type == 'image':
+            if blocks is not None:
+                for item in blocks:
+                    item_type = getattr(item, "type", None)
+                    if item_type == "text":
+                        output.append(getattr(item, "text", ""))
+                    elif item_type == "image":
                         output.append("[Image Content]")
-                    elif item.type == 'resource':
-                         output.append(f"[Resource: {item.resource.uri}]")
+                    elif item_type == "resource":
+                        resource = getattr(item, "resource", None)
+                        uri = getattr(resource, "uri", "")
+                        output.append(f"[Resource: {uri}]")
+                    elif isinstance(item, dict) and item.get("type") == "text":
+                        output.append(str(item.get("text", "")))
+                    else:
+                        output.append(str(item))
             else:
                 output.append(str(result))
-                
+
             return "\n".join(output)
             
         except Exception as e:
-            return f"Error executing dynamic tool {tool_name}: {e}"
+            return f"Error executing dynamic tool {tool_name}: {_format_exc(e)}"
 
     def get_tools(self) -> List[ToolInfo]:
         """Get list of available tools."""
@@ -285,7 +432,7 @@ class DirectMCPClient:
             result = self._tools[tool_name](**arguments)
             return str(result)
         except Exception as e:
-            return f"Error calling {tool_name}: {str(e)}"
+            return f"Error calling {tool_name}: {_format_exc(e)}"
     
     def reset(self) -> None:
         """Reset the runtime state for a fresh simulation."""
@@ -378,7 +525,11 @@ class StreamableHttpMCPClient:
             raise RuntimeError("Failed to start HTTP client event loop thread.")
 
         # Perform async connect (outside lock).
-        self._run(self._async_connect(), timeout_seconds=30.0)
+        try:
+            self._run(self._async_connect(), timeout_seconds=30.0)
+        except (Exception, asyncio.CancelledError) as exc:
+            self.close()
+            raise RuntimeError(_explain_http_mcp_failure(self.url, self.token, exc, phase="connect")) from exc
 
     async def _async_call_tool(self, tool_name: str, arguments: Dict[str, Any]) -> str:
         if not self._group:
@@ -396,13 +547,34 @@ class StreamableHttpMCPClient:
                 out.append(str(item))
         return "\n".join([s for s in out if s is not None])
 
-    def call_tool(self, tool_name: str, arguments: Dict[str, Any]) -> str:
+    def call_tool(self, tool_name: str, arguments: Dict[str, Any], *, retry_on_failure: bool = True) -> str:
         if not self._connected:
             raise RuntimeError("Not connected. Call connect() first.")
         try:
             return self._run(self._async_call_tool(tool_name, arguments), timeout_seconds=60.0)
-        except Exception as e:
-            return f"Error calling {tool_name}: {str(e)}"
+        except (Exception, asyncio.CancelledError) as first_exc:
+            first_msg = _explain_http_mcp_failure(
+                self.url,
+                self.token,
+                first_exc,
+                phase=f"call_tool:{tool_name}",
+            )
+            if not retry_on_failure:
+                return f"Error calling {tool_name}: {first_msg}"
+            # Streamable HTTP sessions can become stale after transport hiccups.
+            # Reconnect once and retry transparently to reduce transient failures.
+            try:
+                self.close()
+                self.connect()
+                return self._run(self._async_call_tool(tool_name, arguments), timeout_seconds=60.0)
+            except (Exception, asyncio.CancelledError) as retry_exc:
+                retry_msg = _explain_http_mcp_failure(
+                    self.url,
+                    self.token,
+                    retry_exc,
+                    phase=f"retry_call_tool:{tool_name}",
+                )
+                return f"Error calling {tool_name}: {first_msg}; retry_after_reconnect_failed: {retry_msg}"
 
     def get_tools(self) -> List[ToolInfo]:
         if not self._connected:
@@ -448,7 +620,7 @@ class StreamableHttpMCPClient:
 
     def close(self) -> None:
         with self._lock:
-            if not self._connected:
+            if not self._connected and not any([self._group, self._loop, self._thread]):
                 return
             loop = self._loop
             group = self._group

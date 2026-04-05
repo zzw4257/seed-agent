@@ -3,6 +3,7 @@
 import pytest
 import sys
 import os
+from pathlib import Path
 
 # Add project root to path
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
@@ -68,13 +69,8 @@ class TestMCPClientIntegration:
     def client(self):
         """Create and connect MCP client."""
         from mcp_client import DirectMCPClient
-        
-        # Use absolute path
-        server_path = os.path.abspath(
-            os.path.join(os.path.dirname(__file__), 
-                        "../../seed-email-service/mcp-server")
-        )
-        
+
+        server_path = str(Path(__file__).resolve().parents[3] / "mcp-server")
         client = DirectMCPClient(server_path=server_path)
         client.connect()
         client.reset()  # Start fresh

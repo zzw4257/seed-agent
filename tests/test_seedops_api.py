@@ -54,6 +54,26 @@ def test_seedops_api_parses_json_and_raises_on_error(tmp_path: Path):
         api.ops_exec("ws1", {"asn": [150]}, "ip route")
 
 
+def test_seedops_api_raises_on_empty_response():
+    class EmptyClient:
+        def call_tool(self, tool_name: str, arguments: dict):
+            return ""
+
+    api = SeedOpsAPI(client=EmptyClient())
+    with pytest.raises(SeedOpsError, match="empty response"):
+        api.workspace_list()
+
+
+def test_seedops_api_surfaces_transport_error_string():
+    class ErrClient:
+        def call_tool(self, tool_name: str, arguments: dict):
+            return "Error calling workspace_list: "
+
+    api = SeedOpsAPI(client=ErrClient())
+    with pytest.raises(SeedOpsError, match=r"Error calling workspace_list"):
+        api.workspace_list()
+
+
 def test_seedops_api_download_artifact(tmp_path: Path):
     api = SeedOpsAPI(client=FakeClient())
     out = tmp_path / "out.bin"

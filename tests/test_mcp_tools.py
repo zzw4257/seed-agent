@@ -4,10 +4,11 @@
 import os
 import sys
 import pytest
+from pathlib import Path
 
 # Add paths
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
-sys.path.insert(0, os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), "seed-email-service/mcp-server"))
+sys.path.insert(0, str(Path(__file__).resolve().parents[3] / "mcp-server"))
 
 from dotenv import load_dotenv
 load_dotenv()

@@ -7,6 +7,8 @@ import argparse
 import os
 from pathlib import Path
 
+from seed_codex_assets import list_project_skill_ids
+
 
 SEEDAGENT_ENABLED_TOOLS = [
     "seed_agent_run",
@@ -35,6 +37,8 @@ SEEDOPS_READONLY_TOOLS = [
 ]
 
 SEED_CODEX_PROFILE = "seed_codex_ops"
+SEED_CODEX_MODEL_PROVIDER = "right_code"
+SEED_CODEX_MODEL = "gpt-5.3-codex"
 
 SEED_CODEX_TUI_STATUS = [
     "project-root",
@@ -44,15 +48,27 @@ SEED_CODEX_TUI_STATUS = [
     "used-tokens",
 ]
 
-SEED_CODEX_DEVELOPER_INSTRUCTIONS = """你是 seed-codex（Seed-Agent 项目特化模式）。
+PROJECT_CODEX_SKILLS = list_project_skill_ids()
+
+SEED_CODEX_DEVELOPER_INSTRUCTIONS = """你是 seed-codex（Seed-Agent 项目特化模式，Codex 是交互壳，Seed-Agent 是行为核心）。
+
+启动轮次（每次新会话第一条回复）：
+A) 先给“运行态上下文卡片”，仅基于当前可达服务和运行网络，不做全仓深扫；
+B) 优先确认 SeedAgent MCP / SeedOps MCP 可达性、可用高层工具、默认策略；
+C) 若目标涉及在线操作但缺少 attach/workspace，先追问最小缺失字段，不猜路径；
+D) 禁止写死演示环境信息（如固定 baseline、固定绝对路径、固定端口）。
 
 执行与交互约束：
-1) 优先调用高层工具 `seed_agent_run` / `seed_agent_plan`；
-2) 多轮目标优先走任务接口：`seed_agent_task_begin/reply/execute/status`；
+1) 主路径优先高层工具 `seed_agent_run` / `seed_agent_plan`；
+2) 多轮目标优先任务接口：`seed_agent_task_begin/reply/execute/status`；
 3) `seedops_*` 仅用于只读调试与定位，不作为默认主路径；
-4) 默认策略是 read_only，涉及写操作或破坏性动作时先调用 `seed_agent_policy_check`；
-5) 若信息不足（如缺少 attach 参数），明确返回缺失字段并给下一步最小命令；
-6) 输出用中文、简洁、结构化，优先给可执行结论与下一步。
+4) 默认策略 read_only，涉及写操作或破坏性动作先调用 `seed_agent_policy_check` 并触发确认门；
+5) 输出中文、简洁、结构化，必须给出可执行下一步和证据路径。
+
+项目自带 Codex skills（会同步到专用 CODEX_HOME）：
+- seed-attached-runtime：已运行网络接管、运行态理解、工具路径选择
+- seed-task-runtime-loop：任务式 begin/reply/execute/status 闭环
+- seed-behavior-verification：演示前验证、fallback 判定、证据复核
 """
 
 
@@ -101,11 +117,21 @@ def render_config(*, seedagent_url: str, seedops_url: str, seedagent_required: b
         f'profile = "{SEED_CODEX_PROFILE}"\n'
         "hide_agent_reasoning = true\n\n"
         f"developer_instructions = \"\"\"{SEED_CODEX_DEVELOPER_INSTRUCTIONS}\"\"\"\n\n"
+        f'model_provider = "{SEED_CODEX_MODEL_PROVIDER}"\n'
+        f'model = "{SEED_CODEX_MODEL}"\n'
+        'model_reasoning_effort = "high"\n'
+        "disable_response_storage = true\n"
+        'personality = "pragmatic"\n\n'
+        "[model_providers.right_code]\n"
+        'name = "right_code"\n'
+        'base_url = "https://www.right.codes/codex/v1"\n'
+        'wire_api = "responses"\n'
+        "requires_openai_auth = true\n\n"
         f"[profiles.{SEED_CODEX_PROFILE}]\n"
         'approval_policy = "on-request"\n'
         'sandbox_mode = "workspace-write"\n'
         'personality = "pragmatic"\n'
-        'model_reasoning_effort = "medium"\n'
+        'model_reasoning_effort = "high"\n'
         'model_verbosity = "low"\n'
         'web_search = "disabled"\n\n'
         "[tui]\n"
@@ -178,15 +204,20 @@ def main() -> int:
         out_path = codex_home / "config.toml"
         out_path.parent.mkdir(parents=True, exist_ok=True)
         out_path.write_text(content, encoding="utf-8")
+        from seed_codex_assets import sync_project_skills
+
+        installed_skill_ids = sync_project_skills(codex_home)
         print(f"Wrote {out_path}")
         print(f"Seed-Agent dedicated CODEX_HOME: {codex_home}")
         print("Refused global ~/.codex by design.")
+        print(f"Installed project Codex skills: {', '.join(installed_skill_ids) or 'none'}")
     else:
         print(content)
         print()
         print("# Seed-Agent dedicated Codex config path")
         print(f"# export CODEX_HOME=\"{codex_home}\"")
         print("# python scripts/render_codex_seed_config.py --write-codex-home --codex-home \"$CODEX_HOME\"")
+        print(f"# project Codex skills to be synced: {', '.join(PROJECT_CODEX_SKILLS) or 'none'}")
         print("# (global ~/.codex is intentionally NOT used)")
     return 0
 

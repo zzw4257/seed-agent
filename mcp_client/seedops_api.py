@@ -22,10 +22,15 @@ class SeedOpsError(RuntimeError):
 
 
 def _parse_json(text: str) -> Dict[str, Any]:
+    raw = str(text or "").strip()
+    if not raw:
+        raise SeedOpsError("SeedOps tool returned empty response.")
+    if raw.startswith("Error calling "):
+        raise SeedOpsError(raw)
     try:
-        data = json.loads(text)
+        data = json.loads(raw)
     except Exception as e:
-        raise SeedOpsError(f"Expected JSON from SeedOps tool, got: {text[:200]!r}") from e
+        raise SeedOpsError(f"Expected JSON from SeedOps tool, got: {raw[:200]!r}") from e
     if not isinstance(data, dict):
         raise SeedOpsError("SeedOps tool returned non-object JSON.")
     return data
@@ -73,6 +78,24 @@ class SeedOpsAPI:
     def workspace_refresh(self, workspace_id: str) -> Dict[str, Any]:
         return self.call_json("workspace_refresh", {"workspace_id": workspace_id})
 
+    def workspace_set_visibility(
+        self,
+        workspace_id: str,
+        allowed_selector: Optional[Dict[str, Any]] = None,
+        redacted_fields: Optional[list[str]] = None,
+    ) -> Dict[str, Any]:
+        return self.call_json(
+            "workspace_set_visibility",
+            {
+                "workspace_id": workspace_id,
+                "allowed_selector": allowed_selector or {},
+                "redacted_fields": list(redacted_fields or []),
+            },
+        )
+
+    def workspace_get_visibility(self, workspace_id: str) -> Dict[str, Any]:
+        return self.call_json("workspace_get_visibility", {"workspace_id": workspace_id})
+
     # Inventory
     def inventory_list_nodes(self, workspace_id: str, selector: Optional[Dict[str, Any]] = None) -> Dict[str, Any]:
         return self.call_json("inventory_list_nodes", {"workspace_id": workspace_id, "selector": selector or {}})
@@ -87,6 +110,29 @@ class SeedOpsAPI:
 
     def routing_bgp_summary(self, workspace_id: str, selector: Dict[str, Any]) -> Dict[str, Any]:
         return self.call_json("routing_bgp_summary", {"workspace_id": workspace_id, "selector": selector})
+
+    def routing_protocol_summary(
+        self,
+        workspace_id: str,
+        selector: Dict[str, Any],
+        backend: str = "auto",
+    ) -> Dict[str, Any]:
+        return self.call_json(
+            "routing_protocol_summary",
+            {"workspace_id": workspace_id, "selector": selector, "backend": backend},
+        )
+
+    def routing_looking_glass(
+        self,
+        workspace_id: str,
+        selector: Dict[str, Any],
+        prefix: str = "",
+        backend: str = "auto",
+    ) -> Dict[str, Any]:
+        return self.call_json(
+            "routing_looking_glass",
+            {"workspace_id": workspace_id, "selector": selector, "prefix": prefix, "backend": backend},
+        )
 
     # Jobs / playbooks
     def playbook_validate(self, playbook_yaml: str) -> Dict[str, Any]:

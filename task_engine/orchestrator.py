@@ -96,10 +96,12 @@ class TaskOrchestrator:
             "title": task.title,
             "track": task.track,
             "baseline": task.baseline,
+            "scenario_class": task.scenario_class,
             "objective": session.objective,
             "workspace_name": str(session.workspace.get("name") or "lab1"),
             "attach_output_dir": str(session.workspace.get("attach_output_dir") or ""),
             "attach_name_regex": str(session.workspace.get("attach_name_regex") or ""),
+            "visibility_mode": str(session.workspace.get("visibility_mode") or "runtime_full"),
         }
         for key, value in session.collected_inputs.items():
             ctx[str(key)] = value
@@ -112,7 +114,25 @@ class TaskOrchestrator:
             else task.objective_template
         )
         context = _SafeFormatDict(self._build_template_context(task, session))
-        return template.format_map(context).strip()
+        rendered = template.format_map(context).strip()
+
+        supplemental_inputs: list[str] = []
+        for key, value in session.collected_inputs.items():
+            if value in {None, ""}:
+                continue
+            if key in {"attach_output_dir", "attach_name_regex"}:
+                continue
+            value_text = str(value).strip()
+            if not value_text:
+                continue
+            if value_text in rendered:
+                continue
+            supplemental_inputs.append(f"{key}={value_text}")
+
+        if supplemental_inputs:
+            rendered = f"{rendered} Structured inputs: {'; '.join(supplemental_inputs)}."
+
+        return rendered
 
     def _build_proposed_plan(self, task: TaskDefinition, session: TaskSession) -> dict[str, Any]:
         request_preview = self._render_request(task, session)
@@ -121,10 +141,15 @@ class TaskOrchestrator:
             "title": task.title,
             "track": task.track,
             "baseline": task.baseline,
+            "scenario_class": task.scenario_class,
             "objective": session.objective,
             "workspace": session.workspace,
             "stages": list(task.stages),
             "policy_by_stage": dict(task.policy_by_stage),
+            "scale_hints": list(task.scale_hints),
+            "rollback_required": bool(task.rollback_required),
+            "evidence_requirements": list(task.evidence_requirements),
+            "skill_patterns": list(task.skill_patterns),
             "canonical_request_preview": request_preview,
             "fallback_playbooks": list(task.fallback_playbooks),
             "acceptance_checks": list(task.acceptance_checks),
@@ -159,9 +184,10 @@ class TaskOrchestrator:
         attach_name_regex: str | None,
         context_json: str,
         response_meta: dict[str, Any],
+        visibility_mode: str = "runtime_full",
     ) -> dict[str, Any]:
         try:
-            task = self._registry.get(task_id)
+            task = self._registry.resolve(task_id, hint_text=objective)
         except Exception as exc:
             return self._response(response_meta=response_meta, status="error", errors=[str(exc)])
 
@@ -179,6 +205,7 @@ class TaskOrchestrator:
             "name": str(workspace_name or "lab1"),
             "attach_output_dir": attach_output_dir,
             "attach_name_regex": attach_name_regex,
+            "visibility_mode": str(visibility_mode or "runtime_full"),
         }
         hitl = evaluate_hitl(task, collected_inputs=collected_inputs, objective=objective)
 
@@ -225,8 +252,11 @@ class TaskOrchestrator:
             proposed_plan=self._build_proposed_plan(task, session),
             report_summary={
                 "task_id": task.task_id,
+                "scenario_class": task.scenario_class,
                 "risk_summary": hitl["risk_summary"],
                 "requires_confirmation": bool(hitl["requires_confirmation"]),
+                "rollback_required": bool(task.rollback_required),
+                "evidence_requirements": list(task.evidence_requirements),
             },
         )
 
@@ -250,6 +280,8 @@ class TaskOrchestrator:
             session.workspace["attach_output_dir"] = answers.get("attach_output_dir")
         if "attach_name_regex" in answers:
             session.workspace["attach_name_regex"] = answers.get("attach_name_regex")
+        if "visibility_mode" in answers:
+            session.workspace["visibility_mode"] = answers.get("visibility_mode")
 
         hitl = evaluate_hitl(task, collected_inputs=session.collected_inputs, objective=session.objective)
         session.missing_inputs = list(hitl["missing_inputs"])
@@ -284,8 +316,12 @@ class TaskOrchestrator:
             questions=hitl["questions"],
             proposed_plan=self._build_proposed_plan(task, session),
             report_summary={
+                "task_id": task.task_id,
+                "scenario_class": task.scenario_class,
                 "risk_summary": session.risk_summary,
                 "requires_confirmation": session.requires_confirmation,
+                "rollback_required": bool(task.rollback_required),
+                "evidence_requirements": list(task.evidence_requirements),
             },
         )
 
@@ -373,6 +409,7 @@ class TaskOrchestrator:
                 attach_output_dir=session.workspace.get("attach_output_dir"),
                 attach_name_regex=session.workspace.get("attach_name_regex"),
                 policy_profile=session.policy_profile,
+                visibility_mode=str(session.workspace.get("visibility_mode") or "runtime_full"),
                 follow_job=bool(follow_job),
                 download_artifacts=bool(download_artifacts),
                 artifacts_dir=str(artifacts_dir),
@@ -408,6 +445,11 @@ class TaskOrchestrator:
             "job_status": summary.get("job_status"),
             "planner_mode": compiled_plan.get("planner_mode"),
             "fallback_used": bool(compiled_plan.get("fallback_used", False)),
+            "compiled_plan": {
+                "planner_mode": compiled_plan.get("planner_mode"),
+                "fallback_used": bool(compiled_plan.get("fallback_used", False)),
+            },
+            "summary": dict(summary),
         }
         session.stage = "done" if run_status == "ok" else "error"
         self._store.save_session(session)
@@ -442,10 +484,18 @@ class TaskOrchestrator:
 
         decisions = self._store.list_decisions(session.session_id)
         last_execution = dict(session.execution_refs or {})
+        stored_summary = last_execution.get("summary") if isinstance(last_execution.get("summary"), dict) else {}
+        stored_compiled_plan = (
+            last_execution.get("compiled_plan") if isinstance(last_execution.get("compiled_plan"), dict) else {}
+        )
         report_summary = build_report_summary(
             task=task,
             session=session,
-            execution={"status": last_execution.get("status", "ok"), "summary": last_execution, "compiled_plan": {}},
+            execution={
+                "status": last_execution.get("status", "ok"),
+                "summary": stored_summary,
+                "compiled_plan": stored_compiled_plan,
+            },
             decisions=decisions,
         )
         questions: list[Any] = []

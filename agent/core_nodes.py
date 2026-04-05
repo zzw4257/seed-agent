@@ -33,6 +33,26 @@ TOOL_ARG_MAPPINGS = {
     "traceroute": ["source_container", "target"],
     "get_topology_summary": [],
     "export_topology": ["format"],
+    "get_agent_state": [],
+    "discover_running_simulation": [],
+    "attach_to_simulation": ["output_dir"],
+    "workspace_create": ["name"],
+    "workspace_list": [],
+    "workspace_attach_compose": ["workspace_id", "output_dir"],
+    "workspace_attach_labels": ["workspace_id", "name_regex", "label_prefix"],
+    "workspace_refresh": ["workspace_id"],
+    "inventory_list_nodes": ["workspace_id", "selector"],
+    "inventory_get_node": ["workspace_id", "node_id"],
+    "ops_exec": ["workspace_id", "selector", "command"],
+    "ops_logs": ["workspace_id", "selector", "tail", "since_seconds"],
+    "routing_bgp_summary": ["workspace_id", "selector"],
+    "playbook_validate": ["playbook_yaml"],
+    "playbook_run": ["workspace_id", "playbook_yaml"],
+    "job_get": ["job_id"],
+    "job_steps_list": ["job_id", "since_step_id", "limit"],
+    "artifacts_list": ["job_id", "limit"],
+    "artifact_read": ["artifact_id"],
+    "artifact_read_chunk": ["artifact_id", "offset", "max_bytes"],
 }
 
 
@@ -181,31 +201,33 @@ def parse_tool_call(step: str) -> tuple[str, Dict[str, Any]]:
 
         args = dict(kw_vals)
 
-        from mcp_client import get_client
-        client = get_client()
-        # Create map of tool_name -> info
-        tools_map = {t.name: t for t in client.get_tools()}
-        
-        if tool_name in tools_map:
-            # Use dynamic schema
-            info = tools_map[tool_name]
-            param_order = info.param_order or list(info.parameters.keys())
-            
-            for i, name in enumerate(param_order):
-                if i < len(pos_vals) and name not in args:
-                    args[name] = pos_vals[i]
-        elif tool_name in TOOL_ARG_MAPPINGS:
-            # Fallback to manual map (if client dynamic loading failed for some reason)
+        if tool_name in TOOL_ARG_MAPPINGS:
             arg_names = TOOL_ARG_MAPPINGS[tool_name]
             for i, name in enumerate(arg_names):
                 if i < len(pos_vals) and name not in args:
                     args[name] = pos_vals[i]
         else:
-            # Unknown tool - use positional
-            for i, val in enumerate(pos_vals):
-                k = f"arg{i}"
-                if k not in args:
-                    args[k] = val
+            try:
+                from mcp_client import get_client
+
+                client = get_client()
+                tools_map = {t.name: t for t in client.get_tools()}
+                if tool_name in tools_map:
+                    info = tools_map[tool_name]
+                    param_order = info.param_order or list(info.parameters.keys())
+                    for i, name in enumerate(param_order):
+                        if i < len(pos_vals) and name not in args:
+                            args[name] = pos_vals[i]
+                else:
+                    for i, val in enumerate(pos_vals):
+                        k = f"arg{i}"
+                        if k not in args:
+                            args[k] = val
+            except Exception:
+                for i, val in enumerate(pos_vals):
+                    k = f"arg{i}"
+                    if k not in args:
+                        args[k] = val
     
     return tool_name, args
 

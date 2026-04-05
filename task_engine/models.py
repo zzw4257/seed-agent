@@ -41,12 +41,17 @@ class TaskDefinition(BaseModel):
     title: str = Field(min_length=1)
     track: TaskTrack
     baseline: str = Field(min_length=1)
+    scenario_class: str = "unspecified"
     objective_template: str = Field(min_length=1)
     required_inputs: list[TaskInputSpec] = Field(default_factory=list)
     stages: list[TaskStage] = Field(default_factory=list)
     policy_by_stage: dict[str, PolicyProfile] = Field(default_factory=dict)
     canonical_request_templates: list[str] = Field(default_factory=list)
     fallback_playbooks: list[str] = Field(default_factory=list)
+    scale_hints: list[str] = Field(default_factory=list)
+    rollback_required: bool = False
+    evidence_requirements: list[str] = Field(default_factory=list)
+    skill_patterns: list[str] = Field(default_factory=list)
     acceptance_checks: list[str] = Field(default_factory=list)
     report_template: str = Field(min_length=1)
 

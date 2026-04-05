@@ -10,6 +10,8 @@ READ_ONLY_ALLOWED_ACTIONS = {
     "workspace_refresh",
     "inventory_list_nodes",
     "ops_logs",
+    "routing_protocol_summary",
+    "routing_looking_glass",
     "routing_bgp_summary",
     "ping",
     "traceroute",
@@ -21,6 +23,8 @@ READ_ONLY_ALLOWED_ACTIONS = {
 
 _DANGEROUS_ACTIONS = {
     "inject_fault",
+    "bgp_announce_prefix",
+    "bgp_withdraw_prefix",
 }
 
 _DANGEROUS_COMMAND_PATTERNS = [
@@ -76,13 +80,19 @@ def allowed_actions_for_profile(policy_profile: str | None) -> set[str]:
         return {
             *READ_ONLY_ALLOWED_ACTIONS,
             "inject_fault",
+            "bgp_announce_prefix",
+            "bgp_withdraw_prefix",
         }
     # danger
     return {
         *READ_ONLY_ALLOWED_ACTIONS,
         "inject_fault",
+        "bgp_announce_prefix",
+        "bgp_withdraw_prefix",
         "ops_exec",
         "ops_logs",
+        "routing_protocol_summary",
+        "routing_looking_glass",
         "routing_bgp_summary",
     }
 

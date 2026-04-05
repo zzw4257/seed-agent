@@ -27,8 +27,28 @@ def _extract_json_block(text: str) -> str:
     return raw
 
 
-def _build_prompt(*, request: str, policy_profile: str, capabilities: dict[str, Any]) -> str:
+def _build_prompt(
+    *,
+    request: str,
+    policy_profile: str,
+    capabilities: dict[str, Any],
+    runtime_context: dict[str, Any] | None = None,
+) -> str:
     capabilities_json = json.dumps(capabilities or {}, ensure_ascii=False)
+    runtime_context_json = json.dumps(runtime_context or {}, ensure_ascii=False)
+    read_only_rules = ""
+    if str(policy_profile).strip().lower() == "read_only":
+        read_only_rules = (
+            "For read_only policy, you must stay strictly observation-only.\n"
+            "Allowed actions in read_only plans: workspace_refresh, inventory_list_nodes, "
+            "ops_logs, routing_protocol_summary, routing_looking_glass, routing_bgp_summary, ping, traceroute, "
+            "capture_evidence, pcap_capture, sleep.\n"
+            "Do NOT emit inject_fault, bgp_announce_prefix, bgp_withdraw_prefix, or ops_exec unless the "
+            "command is purely read-only diagnostics and clearly necessary.\n"
+            "Prefer routing_protocol_summary and routing_looking_glass over routing_bgp_summary when routing evidence is needed.\n"
+            "Prefer protocol-aware routing tools, ops_logs, inventory_list_nodes, and capture_evidence over shell commands.\n"
+            "If the request asks for information only, do not plan any mutating or risky step.\n"
+        )
     return (
         "You are the SeedAgent OPS planner. "
         "Produce ONLY strict JSON with no markdown.\n"
@@ -43,8 +63,16 @@ def _build_prompt(*, request: str, policy_profile: str, capabilities: dict[str, 
         "}\n"
         "Policy profile is "
         f"'{policy_profile}'. Avoid risky/destructive operations for read_only policy.\n"
+        f"{read_only_rules}"
+        "For prefix-hijacking requests: if policy is read_only, keep it observation-only; "
+        "if policy is net_ops/danger, generate live lab actions with explicit rollback and post-check steps.\n"
+        "Use the runtime context below to choose a bounded scope. "
+        "The runtime context is intentionally redacted and does not expose output paths, container names, or node ids.\n"
+        "Prefer node-level inspection for small inventories and selector-first or layered inspection for larger inventories.\n"
         "Available SeedOps capabilities (authoritative):\n"
         f"{capabilities_json}\n"
+        "Runtime context (best-effort snapshot):\n"
+        f"{runtime_context_json}\n"
         "User request:\n"
         f"{request}\n"
     )
@@ -58,6 +86,7 @@ def compile_llm_plan(
     attach_name_regex: str | None,
     policy_profile: str,
     capabilities: dict[str, Any],
+    runtime_context: dict[str, Any] | None = None,
 ) -> LlmPlannerOutput:
     """Compile an OPS playbook plan using the configured LLM."""
 
@@ -68,6 +97,7 @@ def compile_llm_plan(
                 request=request,
                 policy_profile=policy_profile,
                 capabilities=capabilities,
+                runtime_context=runtime_context,
             ),
         },
         {"role": "user", "content": "Return JSON now."},

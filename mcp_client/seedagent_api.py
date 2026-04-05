@@ -58,6 +58,7 @@ class SeedAgentAPI:
         attach_output_dir: str | None = None,
         attach_name_regex: str | None = None,
         policy_profile: str = "read_only",
+        visibility_mode: str = "runtime_full",
     ) -> Dict[str, Any]:
         args = {
             "request": request,
@@ -65,6 +66,7 @@ class SeedAgentAPI:
             "attach_output_dir": attach_output_dir,
             "attach_name_regex": attach_name_regex,
             "policy_profile": policy_profile,
+            "visibility_mode": visibility_mode,
         }
         return self.call_json("seed_agent_plan", args)
 
@@ -75,6 +77,7 @@ class SeedAgentAPI:
         attach_output_dir: str | None = None,
         attach_name_regex: str | None = None,
         policy_profile: str = "read_only",
+        visibility_mode: str = "runtime_full",
         follow_job: bool = True,
         download_artifacts: bool = False,
         artifacts_dir: str = "./seedops_artifacts",
@@ -85,6 +88,7 @@ class SeedAgentAPI:
             "attach_output_dir": attach_output_dir,
             "attach_name_regex": attach_name_regex,
             "policy_profile": policy_profile,
+            "visibility_mode": visibility_mode,
             "follow_job": bool(follow_job),
             "download_artifacts": bool(download_artifacts),
             "artifacts_dir": artifacts_dir,
@@ -123,6 +127,7 @@ class SeedAgentAPI:
         attach_output_dir: str | None = None,
         attach_name_regex: str | None = None,
         context_json: str = "{}",
+        visibility_mode: str = "runtime_full",
     ) -> Dict[str, Any]:
         return self.call_json(
             "seed_agent_task_begin",
@@ -133,6 +138,7 @@ class SeedAgentAPI:
                 "attach_output_dir": attach_output_dir,
                 "attach_name_regex": attach_name_regex,
                 "context_json": context_json,
+                "visibility_mode": visibility_mode,
             },
         )
 
@@ -187,6 +193,7 @@ class SeedAgentAPI:
         attach_output_dir: str | None = None,
         attach_name_regex: str | None = None,
         policy_profile: str = "read_only",
+        visibility_mode: str = "runtime_full",
     ) -> Dict[str, Any]:
         warnings.warn(
             "seedagent_compile_playbook() is deprecated; use seed_agent_plan()",
@@ -199,6 +206,7 @@ class SeedAgentAPI:
             attach_output_dir=attach_output_dir,
             attach_name_regex=attach_name_regex,
             policy_profile=policy_profile,
+            visibility_mode=visibility_mode,
         )
 
     def seedagent_ops(
@@ -208,6 +216,7 @@ class SeedAgentAPI:
         attach_output_dir: str | None = None,
         attach_name_regex: str | None = None,
         policy_profile: str = "read_only",
+        visibility_mode: str = "runtime_full",
         follow_job: bool = True,
         download_artifacts: bool = False,
         artifacts_dir: str = "./seedops_artifacts",
@@ -223,6 +232,7 @@ class SeedAgentAPI:
             attach_output_dir=attach_output_dir,
             attach_name_regex=attach_name_regex,
             policy_profile=policy_profile,
+            visibility_mode=visibility_mode,
             follow_job=follow_job,
             download_artifacts=download_artifacts,
             artifacts_dir=artifacts_dir,

@@ -1,4 +1,7 @@
+import json
 from pathlib import Path
+
+import yaml
 
 from seedagent_mcp.models import LlmPlannerOutput, WorkspaceAttachHint, WorkspacePlan
 from seedagent_mcp.service import SeedAgentService
@@ -16,6 +19,7 @@ class FakeSeedOpsAPIInvalidLlmPlan:
                 "routing_bgp_summary",
                 "inventory_list_nodes",
                 "ops_logs",
+                "ops_exec",
             ],
         }
 
@@ -32,6 +36,16 @@ class FakeSeedOpsAPIInvalidLlmPlan:
 
     def workspace_attach_labels(self, workspace_id: str, name_regex: str, label_prefix: str = "org.seedsecuritylabs.seedemu.meta."):
         return {"attached": True, "workspace_id": workspace_id, "name_regex": name_regex, "label_prefix": label_prefix}
+
+    def workspace_refresh(self, workspace_id: str):
+        return {
+            "workspace_id": workspace_id,
+            "counts": {"containers_seen": 1, "nodes_parsed": 1, "missing_containers": 0},
+            "roles": {"Host": 1},
+        }
+
+    def inventory_list_nodes(self, workspace_id: str, selector=None):
+        return {"nodes": [{"node_id": "mail", "asn": 150, "role": "Host", "classes": ["MailServer"]}]}
 
     def playbook_validate(self, playbook_yaml: str):
         if "name: llm_plan" in playbook_yaml:
@@ -88,13 +102,21 @@ def _write_read_only_task(path: Path) -> None:
                 "    question: provide running output dir",
                 "    required: true",
                 "    reason: need online environment",
+                "  - id: source_node",
+                "    question: source node",
+                "    required: true",
+                "    reason: need source endpoint",
+                "  - id: destination_node",
+                "    question: destination node",
+                "    required: true",
+                "    reason: need destination endpoint",
                 "stages: [observe, analyze, verify]",
                 "policy_by_stage:",
                 "  observe: read_only",
                 "  analyze: read_only",
                 "  verify: read_only",
                 "canonical_request_templates:",
-                "  - \"Attach to {attach_output_dir}; collect BGP and mail logs.\"",
+                "  - \"Attach to {attach_output_dir}; diagnose mail reachability from {source_node} to {destination_node}; collect BGP and mail logs.\"",
                 "fallback_playbooks:",
                 "  - examples/agent-missions/playbooks/ts_b29_mail_reachability_debug.yaml",
                 "acceptance_checks:",
@@ -124,7 +146,7 @@ def test_task_execute_keeps_service_fallback_behavior(tmp_path: Path, monkeypatc
         workspace_name="lab1",
         attach_output_dir="examples/internet/B29_email_dns/output",
         attach_name_regex=None,
-        context_json="{}",
+        context_json=json.dumps({"source_node": "as151/host_0", "destination_node": "as202/dns-auth-gmail"}),
         invoked_tool="seed_agent_task_begin",
     )
     assert begin["status"] == "ok"
@@ -143,6 +165,15 @@ def test_task_execute_keeps_service_fallback_behavior(tmp_path: Path, monkeypatc
     run_payload = execute["execution"]
     assert run_payload["compiled_plan"]["planner_mode"] == "template_fallback"
     assert run_payload["compiled_plan"]["fallback_used"] is True
+    parsed = yaml.safe_load(run_payload["compiled_plan"]["playbook_yaml"])
+    assert parsed["defaults"]["selector"] == {
+        "node_id": ["as151/host_0", "as202/dns-auth-gmail"],
+        "role": ["Host"],
+    }
+    actions = [step.get("action") for step in parsed.get("steps", [])]
+    assert "ops_logs" in actions
+    assert "routing_bgp_summary" in actions
+    assert "capture_evidence" not in actions
     warnings = list(run_payload.get("warnings") or []) + list(
         (run_payload.get("compiled_plan") or {}).get("warnings") or []
     )

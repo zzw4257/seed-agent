@@ -127,4 +127,54 @@ def test_task_state_machine_flow(tmp_path: Path):
     )
     assert status["status"] == "ok"
     assert status["execution"]["execution_refs"]["job_id"] == "job1"
+    assert status["execution"]["execution_refs"]["summary"]["artifact_count"] == 2
+    assert status["report_summary"]["job_status"] == "succeeded"
+    assert status["report_summary"]["planner_mode"] == "llm_primary"
 
+
+def test_render_request_appends_unreferenced_structured_inputs(tmp_path: Path):
+    task_dir = tmp_path / "tasks"
+    task_dir.mkdir()
+    _write_task(task_dir / "task.yaml")
+
+    captured = {}
+
+    def fake_run_ops(**kwargs):
+        captured.update(kwargs)
+        return {
+            "request_id": "run-2",
+            "status": "ok",
+            "warnings": [],
+            "errors": [],
+            "compiled_plan": {"planner_mode": "template_fallback", "fallback_used": True},
+            "summary": {"job_id": "job2", "job_status": "succeeded"},
+        }
+
+    orchestrator = TaskOrchestrator(
+        registry=TaskRegistry(task_dirs=[task_dir]),
+        store=TaskSessionStore(db_path=tmp_path / "sessions.db"),
+        run_ops_callable=fake_run_ops,
+    )
+
+    begin = orchestrator.task_begin(
+        task_id="TS_B00_BGP_FLAP_ROOTCAUSE",
+        objective="please attach and locate bgp flap",
+        workspace_name="lab1",
+        attach_output_dir="examples/internet/B00_mini_internet/output",
+        attach_name_regex=None,
+        context_json='{"suspect_router":"as2/r2","suspected_domain":"gmail.com"}',
+        response_meta=_meta("seed_agent_task_begin"),
+    )
+
+    execute_ok = orchestrator.task_execute(
+        session_id=begin["session"]["session_id"],
+        approval_token="YES_RUN_DYNAMIC_FAULTS",
+        follow_job=True,
+        download_artifacts=False,
+        artifacts_dir="./seedops_artifacts",
+        response_meta=_meta("seed_agent_task_execute"),
+    )
+
+    assert execute_ok["status"] == "ok"
+    assert "as2/r2" in captured["request"]
+    assert "suspected_domain=gmail.com" in captured["request"]
