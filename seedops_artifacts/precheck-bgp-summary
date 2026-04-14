@@ -1,0 +1,21 @@
+{
+  "counts": {
+    "nodes": 1,
+    "nodes_ok": 1,
+    "nodes_error": 0,
+    "bgp_up": 2,
+    "bgp_down": 0
+  },
+  "nodes": [
+    {
+      "ok": true,
+      "backend": "bird",
+      "bgp": {
+        "up": 2,
+        "down": 0
+      },
+      "raw_head": "BIRD 2.0.7 ready.\nName       Proto      Table      State  Since         Info\ndevice1    Device     ---        up     12:13:11.420  \nkernel1    Kernel     master4    up     12:13:11.420  \nlocal_nets Di"
+    }
+  ],
+  "backend": "bird"
+}

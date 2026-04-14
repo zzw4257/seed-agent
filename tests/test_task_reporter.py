@@ -55,10 +55,25 @@ def test_report_summary_includes_evaluation_fields():
             "job_status": "succeeded",
             "runtime_scale": 7,
             "scale_hint": "small",
+            "visibility_mode": "runtime_restricted",
+            "attach_type": "compose",
+            "allowed_selector": {"asn": [151]},
+            "redacted_fields": ["container_name", "node_id", "labels"],
             "selected_scope": {"role": ["BorderRouter"]},
             "selected_scope_reason": "small topology; selector-scoped execution chosen for bounded verification.",
             "action_count": 4,
+            "tool_usage_summary": {
+                "high_level": {"count": 3, "actions": ["workspace_refresh", "routing_protocol_summary"], "step_ids": ["refresh", "proto", "evidence"]},
+                "ops_exec": {"count": 1, "actions": ["ops_exec"], "step_ids": ["probe"]},
+                "ops_logs": {"count": 0, "actions": [], "step_ids": []},
+                "routing": {"count": 1, "actions": ["routing_protocol_summary"], "step_ids": ["proto"]},
+                "risky": {"count": 1, "actions": ["ops_exec"], "step_ids": ["probe"]},
+            },
+            "ops_exec_count": 1,
+            "high_level_action_count": 3,
             "risky_action_count": 1,
+            "dashboard_reachability": {"status": "verified_by_runtime_probe", "step_ids": ["probe"], "finished": ["probe"], "failed": []},
+            "backend_counts": {"bird": 2, "frr": 1},
             "rollback_status": "verified",
             "verification_status": "verified",
             "latency_seconds": 1.23,
@@ -74,5 +89,10 @@ def test_report_summary_includes_evaluation_fields():
     assert summary["rollback_required"] is True
     assert summary["verification_status"] == "verified"
     assert summary["evaluation_results"]["attach_success"] is True
+    assert summary["visibility_mode"] == "runtime_restricted"
+    assert summary["attach_type"] == "compose"
+    assert summary["allowed_selector"] == {"asn": [151]}
+    assert summary["ops_exec_count"] == 1
+    assert summary["dashboard_reachability"]["status"] == "verified_by_runtime_probe"
     assert summary["selected_scope"] == {"role": ["BorderRouter"]}
     assert summary["artifact_count"] == 2

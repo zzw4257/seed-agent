@@ -403,6 +403,7 @@ class TaskOrchestrator:
         )
 
         try:
+            preferred_fallback_playbook = task.fallback_playbooks[0] if task.fallback_playbooks else None
             run_result = self._run_ops(
                 request=request_text,
                 workspace_name=str(session.workspace.get("name") or "lab1"),
@@ -413,6 +414,7 @@ class TaskOrchestrator:
                 follow_job=bool(follow_job),
                 download_artifacts=bool(download_artifacts),
                 artifacts_dir=str(artifacts_dir),
+                preferred_fallback_playbook=preferred_fallback_playbook,
                 invoked_tool="seed_agent_run",
             )
         except Exception as exc:

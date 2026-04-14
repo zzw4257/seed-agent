@@ -10,6 +10,13 @@ def test_read_only_command_policy_allows_diagnostics():
     assert requires_confirmation is False
 
 
+def test_read_only_command_policy_allows_vtysh_show_diagnostics():
+    allowed, reason, requires_confirmation = evaluate_command_policy("vtysh -c 'show bgp summary'", "read_only")
+    assert allowed is True
+    assert "allowed" in reason
+    assert requires_confirmation is False
+
+
 def test_read_only_command_policy_blocks_route_mutation():
     allowed, reason, _ = evaluate_command_policy("ip route add 10.0.0.0/24 via 10.0.0.1", "read_only")
     assert allowed is False

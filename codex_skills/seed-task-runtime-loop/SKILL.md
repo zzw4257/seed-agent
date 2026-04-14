@@ -23,9 +23,19 @@ Use this skill when the request should go through the task contract instead of f
 5. `seed_agent_task_execute`.
 6. `seed_agent_task_status` for final state, decision log, and report summary.
 
+When the runtime is already uniquely attached, do not turn the conversation into a path-hunting exercise.
+Stay focused on the practical task objective.
+Treat the default workspace as implicit in ordinary UI dialogue; only surface workspace naming when the user is explicitly managing multiple runtimes or asks for task-contract details.
+
 ## Guardrails
 
 - Do not skip `task_begin`; the contract lives there.
 - Do not promise mutation if the task is read-only.
 - For rollback-required tasks, explicitly confirm that the fallback path or execution plan contains rollback.
 - Use the task report summary as the primary success signal, not the conversation tone.
+- Do not leak task-contract boilerplate such as workspace setup checklists into a normal runtime conversation unless the user explicitly asks for setup instructions.
+
+## Read next when needed
+
+- Task begin/reply/execute discipline: [references/task-contract.md](references/task-contract.md)
+- How to read task outcomes and reports: [references/report-reading.md](references/report-reading.md)

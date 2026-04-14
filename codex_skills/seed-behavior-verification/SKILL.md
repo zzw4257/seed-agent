@@ -32,3 +32,9 @@ Use this skill when the goal is to prove the agent behavior, not just to produce
 - A successful attach is not enough; verify that the agent returned concrete runtime evidence.
 - A completed task is not enough; verify that the action matched the contract and risk gate.
 - If the planner fell back, say so explicitly and explain whether that is acceptable for the current goal.
+- Judge the behavior by what it did to understand or solve the practical runtime problem, not by how many container commands it emitted.
+
+## Read next when needed
+
+- Verification checklist: [references/verification-checklist.md](references/verification-checklist.md)
+- How to judge fallback and evidence quality: [references/fallback-review.md](references/fallback-review.md)

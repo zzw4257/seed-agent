@@ -1,0 +1,54 @@
+{
+  "workspace_id": "37ef9536-c888-4487-8be7-a9a89cdb766f",
+  "counts": {
+    "containers_seen": 9,
+    "nodes_parsed": 8,
+    "missing_containers": 0
+  },
+  "roles": {
+    "Route Server": 2,
+    "BorderRouter": 4,
+    "Host": 2
+  },
+  "asns": [
+    2,
+    100,
+    101,
+    151,
+    152
+  ],
+  "sample_nodes": [
+    {
+      "node_id": "as100/ix100",
+      "container_name": "as100brd-ix100-10.100.0.100"
+    },
+    {
+      "node_id": "as101/ix101",
+      "container_name": "as101brd-ix101-10.101.0.101"
+    },
+    {
+      "node_id": "as151/router0",
+      "container_name": "as151brd-router0-10.151.0.254"
+    },
+    {
+      "node_id": "as151/web",
+      "container_name": "as151h-web-10.151.0.71"
+    },
+    {
+      "node_id": "as152/router0",
+      "container_name": "as152brd-router0-10.152.0.254"
+    },
+    {
+      "node_id": "as152/web",
+      "container_name": "as152h-web-10.152.0.71"
+    },
+    {
+      "node_id": "as2/r1",
+      "container_name": "as2brd-r1-10.2.0.254"
+    },
+    {
+      "node_id": "as2/r2",
+      "container_name": "as2brd-r2-10.2.0.253"
+    }
+  ]
+}

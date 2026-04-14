@@ -1,0 +1,12 @@
+{
+  "command": "bash -lc '\nset -euo pipefail\nBASE=/var/tmp/seedops/r4_bird_to_frr\nif command -v systemctl >/dev/null 2>&1; then\n  systemctl stop bird || systemctl stop bird.service || true\n  systemctl restart frr || systemctl start frr\nelse\n  service bird stop || true\n  service frr restart || service frr start\nfi\nsleep 5\nps -ef > \"$BASE/processes.after_cutover.txt\"\n'",
+  "command_hash": "c7db6daf6f30",
+  "counts": {
+    "total": 0,
+    "ok": 0,
+    "fail": 0
+  },
+  "results": [],
+  "backend": "cli",
+  "fail_reasons": {}
+}

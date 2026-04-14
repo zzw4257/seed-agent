@@ -1,6 +1,12 @@
 import json
+import sys
+from pathlib import Path
 
 import pytest
+
+REPO_ROOT = Path(__file__).resolve().parents[1]
+if str(REPO_ROOT) not in sys.path:
+    sys.path.insert(0, str(REPO_ROOT))
 
 import seedagent_mcp.planner_llm as planner_llm
 
@@ -69,6 +75,40 @@ def test_compile_llm_plan_invalid_json_raises(monkeypatch):
         )
 
 
+def test_compile_llm_plan_accepts_yaml_mapping_when_json_parse_fails(monkeypatch):
+    yaml_payload = """
+workspace:
+  name: lab1
+  attach:
+    type: compose
+    output_dir: /tmp/output
+    label_prefix: org.seedsecuritylabs.seedemu.meta.
+playbook_yaml: |
+  version: 1
+  name: demo
+  steps:
+    - action: workspace_refresh
+follow_job: true
+download_artifacts: false
+artifacts_dir: ./seedops_artifacts
+notes:
+  - yaml-ok
+""".strip()
+    monkeypatch.setattr(planner_llm, "get_completion", lambda _messages: yaml_payload)
+
+    result = planner_llm.compile_llm_plan(
+        request="summarize bgp",
+        workspace_name="lab1",
+        attach_output_dir=None,
+        attach_name_regex=None,
+        policy_profile="read_only",
+        capabilities={},
+    )
+
+    assert result.workspace.name == "lab1"
+    assert "workspace_refresh" in result.playbook_yaml
+
+
 def test_compile_llm_plan_schema_validation_raises(monkeypatch):
     bad = json.dumps({"workspace": {"name": "lab1"}})
     monkeypatch.setattr(planner_llm, "get_completion", lambda _messages: bad)
@@ -118,3 +158,72 @@ def test_compile_llm_plan_prompt_uses_redacted_runtime_context(monkeypatch):
     assert "routing_looking_glass" in prompt
     assert "/tmp/output" not in prompt
     assert "sample_node_ids" not in prompt
+
+
+def test_compile_llm_plan_explicit_attach_output_dir_overrides_invalid_model_attach(monkeypatch):
+    bad_attach = json.dumps(
+        {
+            "workspace": {
+                "name": "wrong-name",
+                "attach": {
+                    "type": "labels",
+                    "output_dir": "/tmp/ignored",
+                    "label_prefix": "org.seedsecuritylabs.seedemu.meta.",
+                },
+            },
+            "playbook_yaml": "version: 1\nname: demo\nsteps:\n  - action: workspace_refresh\n",
+            "follow_job": True,
+            "download_artifacts": False,
+            "artifacts_dir": "./seedops_artifacts",
+            "notes": [],
+        }
+    )
+    monkeypatch.setattr(planner_llm, "get_completion", lambda _messages: bad_attach)
+
+    result = planner_llm.compile_llm_plan(
+        request="summarize routing state",
+        workspace_name="lab-explicit",
+        attach_output_dir="/tmp/actual-output",
+        attach_name_regex=None,
+        policy_profile="read_only",
+        capabilities={},
+    )
+
+    assert result.workspace.name == "lab-explicit"
+    assert result.workspace.attach is not None
+    assert result.workspace.attach.type == "compose"
+    assert result.workspace.attach.output_dir == "/tmp/actual-output"
+
+
+def test_compile_llm_plan_explicit_label_attach_overrides_invalid_model_attach(monkeypatch):
+    bad_attach = json.dumps(
+        {
+            "workspace": {
+                "name": "wrong-name",
+                "attach": {
+                    "type": "compose",
+                    "output_dir": "/tmp/ignored",
+                },
+            },
+            "playbook_yaml": "version: 1\nname: demo\nsteps:\n  - action: workspace_refresh\n",
+            "follow_job": True,
+            "download_artifacts": False,
+            "artifacts_dir": "./seedops_artifacts",
+            "notes": [],
+        }
+    )
+    monkeypatch.setattr(planner_llm, "get_completion", lambda _messages: bad_attach)
+
+    result = planner_llm.compile_llm_plan(
+        request="summarize routing state",
+        workspace_name="lab-labels",
+        attach_output_dir=None,
+        attach_name_regex="seed.*",
+        policy_profile="read_only",
+        capabilities={},
+    )
+
+    assert result.workspace.name == "lab-labels"
+    assert result.workspace.attach is not None
+    assert result.workspace.attach.type == "labels"
+    assert result.workspace.attach.name_regex == "seed.*"

@@ -166,6 +166,7 @@ def test_task_execute_keeps_service_fallback_behavior(tmp_path: Path, monkeypatc
     assert run_payload["compiled_plan"]["planner_mode"] == "template_fallback"
     assert run_payload["compiled_plan"]["fallback_used"] is True
     parsed = yaml.safe_load(run_payload["compiled_plan"]["playbook_yaml"])
+    assert parsed["name"] == "ts_b29_mail_reachability_debug"
     assert parsed["defaults"]["selector"] == {
         "node_id": ["as151/host_0", "as202/dns-auth-gmail"],
         "role": ["Host"],
@@ -178,3 +179,5 @@ def test_task_execute_keeps_service_fallback_behavior(tmp_path: Path, monkeypatc
         (run_payload.get("compiled_plan") or {}).get("warnings") or []
     )
     assert any("validation" in warning.lower() or "fallback" in warning.lower() for warning in warnings)
+    notes = list((run_payload.get("compiled_plan") or {}).get("notes") or [])
+    assert any("Task-scoped fallback playbook" in note for note in notes)

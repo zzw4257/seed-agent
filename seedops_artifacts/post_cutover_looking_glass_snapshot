@@ -1,0 +1,11 @@
+{
+  "prefix": "",
+  "counts": {
+    "nodes": 0,
+    "nodes_ok": 0,
+    "nodes_error": 0
+  },
+  "backend_counts": {},
+  "nodes": [],
+  "backend": "auto"
+}

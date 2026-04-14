@@ -30,11 +30,48 @@ detect_seed_email_dir() {
 SEED_EMAIL_DIR="$(detect_seed_email_dir)"
 SEEDOPS_DIR="${SEED_EMAIL_DIR}/mcp-server"
 
+prefer_project_python() {
+  local dir
+  local entry
+  local -a candidates=(
+    "${SEED_EMAIL_DIR}/.venv/bin"
+    "${SEED_EMAIL_DIR}/.venv-ops/bin"
+    "${SEED_AGENT_DIR}/.venv/bin"
+  )
+  for dir in "${candidates[@]}"; do
+    [[ -d "${dir}" ]] || continue
+    case ":${PATH}:" in
+      *":${dir}:"*) ;;
+      *) PATH="${dir}:${PATH}" ;;
+    esac
+  done
+  export PATH
+
+  local -a pythonpath_entries=(
+    "${SEED_AGENT_DIR}"
+    "${SEEDOPS_DIR}"
+    "${SEED_EMAIL_DIR}"
+  )
+  for entry in "${pythonpath_entries[@]}"; do
+    [[ -d "${entry}" ]] || continue
+    case ":${PYTHONPATH:-}:" in
+      *":${entry}:"*) ;;
+      *) PYTHONPATH="${entry}:${PYTHONPATH:-}" ;;
+    esac
+  done
+  export PYTHONPATH
+}
+
+prefer_project_python
+
 LOG_DIR="${SEED_BOOTSTRAP_LOG_DIR:-${SEED_AGENT_DIR}/.run_logs}"
 SEEDOPS_PID_FILE="${LOG_DIR}/seedops.pid"
 SEEDAGENT_PID_FILE="${LOG_DIR}/seedagent.pid"
 SEEDOPS_LOG_FILE="${LOG_DIR}/seedops.log"
 SEEDAGENT_LOG_FILE="${LOG_DIR}/seedagent.log"
+INSPECT_DASHBOARD_PID_FILE="${LOG_DIR}/inspect-dashboard.pid"
+INSPECT_DASHBOARD_LOG_FILE="${LOG_DIR}/inspect-dashboard.log"
+ACTIVE_RUNTIME_STATE_FILE="${LOG_DIR}/active-runtime.json"
 
 SEED_MCP_HOST="${SEED_MCP_HOST:-127.0.0.1}"
 SEED_MCP_PORT="${SEED_MCP_PORT:-8000}"
@@ -53,6 +90,7 @@ fi
 
 SEED_MCP_URL="${SEED_MCP_URL:-http://${SEED_MCP_HOST}:${SEED_MCP_PORT}${SEED_MCP_PATH}}"
 SEED_AGENT_MCP_URL="http://${SEED_AGENT_MCP_HOST}:${SEED_AGENT_MCP_PORT}${SEED_AGENT_MCP_PATH}"
+SEED_DEFAULT_WORKSPACE_NAME="${SEED_DEFAULT_WORKSPACE_NAME:-lab1}"
 
 
 usage() {
@@ -63,6 +101,7 @@ Commands:
   up                 Start SeedOps + SeedAgent MCP servers and render project config
   down               Stop SeedAgent + SeedOps MCP servers
   restart            Restart both MCP servers
+  rebind-current     Reattach the default workspace to the single active runtime
   status             Show service status, endpoints, and config location
   context            Print runtime-aware context snapshot (services + active compose dirs)
   chat [codex args]  Interactive Codex session (alias of ui, recommended default)
@@ -72,7 +111,9 @@ Commands:
   probe-context      Verify attached-runtime environment awareness through Codex exec
   audit-runtime      Emit a source-backed tool/API audit from repository code
   verify             Run closed-loop capability verification (policy gate + plan + run)
+  experiment-table   Render the attached-runtime experiment table for manual demo runs
   inspect            Show the active seed-codex prompt / MCP / skill / plugin surfaces
+  inspect-dashboard  Render inspect facts as a lightweight local HTML dashboard
   logs [target]      Show recent logs (target: seedops|seedagent|all)
   ui [codex args]    Ensure services are up, then launch Codex TUI with seed profile
   mission <subcmd>   Run Seed-Agent mission tasks (list/start/reply/execute/status)
@@ -136,6 +177,10 @@ require_cmd() {
 detect_codex_cmd() {
   local candidate=""
   local configured="${SEED_CODEX_BIN:-}"
+  local -a project_candidates=(
+    "${SEED_AGENT_DIR}/third_party/codex/codex-rs/target/release/codex"
+    "${SEED_AGENT_DIR}/third_party/codex/codex-rs/target/debug/codex"
+  )
 
   if [[ -n "$configured" ]]; then
     candidate="$(canonical_path "$configured")"
@@ -146,6 +191,14 @@ detect_codex_cmd() {
     echo "[seed-codex] ERROR: SEED_CODEX_BIN is not executable: ${candidate}" >&2
     return 1
   fi
+
+  for candidate in "${project_candidates[@]}"; do
+    candidate="$(canonical_path "$candidate")"
+    if [[ -x "$candidate" ]]; then
+      printf '%s\n' "$candidate"
+      return 0
+    fi
+  done
 
   if command -v codex >/dev/null 2>&1; then
     command -v codex
@@ -343,12 +396,107 @@ start_seedagent() {
 
 render_codex_config() {
   mkdir -p "$CODEX_HOME_RESOLVED"
+  local active_runtime_json=""
+  active_runtime_json="$(current_active_runtime_json || true)"
   python "${SEED_AGENT_DIR}/scripts/render_codex_seed_config.py" \
     --seedagent-url "$SEED_AGENT_MCP_URL" \
     --seedops-url "$SEED_MCP_URL" \
+    ${active_runtime_json:+--active-runtime-json "$active_runtime_json"} \
     --write-codex-home \
     --codex-home "$CODEX_HOME_RESOLVED" >/dev/null
   echo "[seed-codex] Wrote ${CODEX_CONFIG}"
+}
+
+
+sync_active_runtime_workspace() {
+  require_cmd python
+  local workspace_name="${1:-$SEED_DEFAULT_WORKSPACE_NAME}"
+  local -a active_dirs=()
+  local runtime_dir running_count
+
+  while IFS=$'\t' read -r runtime_dir running_count; do
+    [[ -n "${runtime_dir}" ]] || continue
+    active_dirs+=("${runtime_dir}")
+  done < <(active_runtime_rows)
+
+  if (( ${#active_dirs[@]} != 1 )); then
+    return 0
+  fi
+
+  python - "$SEED_AGENT_DIR" "$SEED_MCP_URL" "$SEED_MCP_TOKEN" "$workspace_name" "${active_dirs[0]}" <<'PY'
+import os
+import sys
+
+seed_agent_dir = os.path.abspath(sys.argv[1])
+url = sys.argv[2]
+token = sys.argv[3]
+workspace_name = sys.argv[4]
+output_dir = os.path.abspath(sys.argv[5])
+
+if seed_agent_dir not in sys.path:
+    sys.path.insert(0, seed_agent_dir)
+
+from mcp_client.client import StreamableHttpMCPClient
+from mcp_client.seedops_api import SeedOpsAPI
+
+client = StreamableHttpMCPClient(url=url, token=token)
+client.connect()
+api = SeedOpsAPI(client=client)
+
+rows = api.workspace_list().get("workspaces", []) or []
+workspace_id = None
+for row in rows:
+    if not isinstance(row, dict):
+        continue
+    if str(row.get("name") or "") == workspace_name:
+        workspace_id = str(row.get("workspace_id") or "").strip()
+        break
+
+if not workspace_id:
+    workspace = api.workspace_create(workspace_name)
+    workspace_id = str(workspace.get("workspace_id") or "").strip()
+
+api.workspace_attach_compose(workspace_id, output_dir)
+print(f"[seed-codex] Synced workspace '{workspace_name}' to active runtime: {output_dir}")
+PY
+
+  local active_runtime_json=""
+  active_runtime_json="$(current_active_runtime_json || true)"
+  if [[ -n "${active_runtime_json}" ]]; then
+    mkdir -p "$LOG_DIR"
+    printf '%s\n' "${active_runtime_json}" > "${ACTIVE_RUNTIME_STATE_FILE}"
+  fi
+}
+
+
+cmd_rebind_current_usage() {
+  cat <<EOF
+Usage: scripts/seed-codex rebind-current [args]
+
+Options:
+  --workspace-name <name>             Workspace to rebind (default: ${SEED_DEFAULT_WORKSPACE_NAME})
+EOF
+}
+
+
+cmd_rebind_current() {
+  require_cmd python
+  require_tokens
+  local workspace_name="${SEED_DEFAULT_WORKSPACE_NAME}"
+
+  while [[ $# -gt 0 ]]; do
+    case "$1" in
+      --workspace-name) workspace_name="${2:-$SEED_DEFAULT_WORKSPACE_NAME}"; shift 2 ;;
+      -h|--help) cmd_rebind_current_usage; return 0 ;;
+      *)
+        echo "[seed-codex] ERROR: unknown rebind-current arg: $1" >&2
+        return 1
+        ;;
+    esac
+  done
+
+  start_seedops
+  sync_active_runtime_workspace "${workspace_name}"
 }
 
 
@@ -501,6 +649,235 @@ running_services_count() {
 }
 
 
+describe_runtime_dir() {
+  local dir="$1"
+  python - "$SEED_EMAIL_DIR" "$dir" <<'PY'
+import pathlib
+import sys
+
+repo_root = pathlib.Path(sys.argv[1]).resolve()
+target = pathlib.Path(sys.argv[2]).resolve()
+manifest = repo_root / "examples" / "agent-specific" / "manifest.yaml"
+
+label = target.name
+if manifest.exists():
+    try:
+        import yaml
+        data = yaml.safe_load(manifest.read_text(encoding="utf-8")) or {}
+        for row in data.get("bundles") or []:
+            output_dir = pathlib.Path(repo_root / str(row.get("output_dir") or "")).resolve()
+            if output_dir == target:
+                source_example = str(row.get("source_example") or row.get("title") or target.name)
+                slug = str(row.get("slug") or "")
+                label = f"{source_example} ({slug})" if slug else source_example
+                break
+    except Exception:
+        pass
+
+print(label)
+PY
+}
+
+
+runtime_manifest_meta() {
+  local dir="$1"
+  python - "$SEED_EMAIL_DIR" "$dir" <<'PY'
+import json
+import pathlib
+import sys
+
+repo_root = pathlib.Path(sys.argv[1]).resolve()
+target = pathlib.Path(sys.argv[2]).resolve()
+manifest = repo_root / "examples" / "agent-specific" / "manifest.yaml"
+
+payload = {
+    "bundle": "",
+    "slug": "",
+    "source": "",
+    "title": target.name,
+    "output_dir": str(target),
+}
+
+if manifest.exists():
+    try:
+        import yaml
+
+        data = yaml.safe_load(manifest.read_text(encoding="utf-8")) or {}
+        for row in data.get("bundles") or []:
+            output_dir = pathlib.Path(repo_root / str(row.get("output_dir") or "")).resolve()
+            if output_dir == target:
+                payload = {
+                    "bundle": str(row.get("id") or ""),
+                    "slug": str(row.get("slug") or ""),
+                    "source": str(row.get("source_example") or ""),
+                    "title": str(row.get("title") or target.name),
+                    "output_dir": str(output_dir),
+                }
+                break
+    except Exception:
+        pass
+
+print(json.dumps(payload, ensure_ascii=False))
+PY
+}
+
+
+current_active_runtime_json() {
+  local -a rows=()
+  local runtime_dir running_count meta
+  while IFS=$'\t' read -r runtime_dir running_count; do
+    [[ -n "${runtime_dir}" ]] || continue
+    meta="$(runtime_manifest_meta "${runtime_dir}")"
+    rows+=("$(python - "${meta}" "${runtime_dir}" "${running_count}" <<'PY'
+import json
+import sys
+meta = json.loads(sys.argv[1]) if str(sys.argv[1]).strip() else {}
+meta["output_dir"] = str(meta.get("output_dir") or sys.argv[2])
+meta["service_count"] = int(sys.argv[3])
+print(json.dumps(meta, ensure_ascii=False))
+PY
+)")
+  done < <(active_runtime_rows)
+
+  if (( ${#rows[@]} == 1 )); then
+    printf '%s\n' "${rows[0]}"
+    return 0
+  fi
+  return 1
+}
+
+
+active_runtime_rows() {
+  if [[ -n "${SEED_CODEX_ACTIVE_RUNTIMES_JSON:-}" ]]; then
+    python - "${SEED_CODEX_ACTIVE_RUNTIMES_JSON}" <<'PY'
+import json
+import os
+import sys
+
+try:
+    rows = json.loads(sys.argv[1])
+except Exception:
+    rows = []
+
+if not isinstance(rows, list):
+    rows = []
+
+for row in rows:
+    if not isinstance(row, dict):
+        continue
+    output_dir = str(row.get("output_dir") or "").strip()
+    if not output_dir:
+        continue
+    try:
+        output_dir = os.path.abspath(os.path.expanduser(output_dir))
+    except Exception:
+        continue
+    service_count = int(row.get("service_count") or row.get("services") or 0)
+    if service_count > 0:
+        print(f"{output_dir}\t{service_count}")
+PY
+    return 0
+  fi
+
+  local runtime_dir running_count
+  while IFS= read -r runtime_dir; do
+    [[ -n "${runtime_dir}" ]] || continue
+    has_compose_file "${runtime_dir}" || continue
+    running_count="$(running_services_count "${runtime_dir}")"
+    if [[ "${running_count}" =~ ^[0-9]+$ ]] && (( running_count > 0 )); then
+      printf '%s\t%s\n' "${runtime_dir}" "${running_count}"
+    fi
+  done < <(collect_runtime_candidates)
+}
+
+
+print_active_runtime_summary() {
+  local runtime_dir running_count label count=0
+  local meta bundle slug source output_dir
+  while IFS=$'\t' read -r runtime_dir running_count; do
+    [[ -n "${runtime_dir}" ]] || continue
+    label="$(describe_runtime_dir "${runtime_dir}")"
+    meta="$(runtime_manifest_meta "${runtime_dir}")"
+    bundle="$(python - "${meta}" <<'PY'
+import json
+import sys
+print((json.loads(sys.argv[1]) or {}).get("bundle") or "")
+PY
+)"
+    slug="$(python - "${meta}" <<'PY'
+import json
+import sys
+print((json.loads(sys.argv[1]) or {}).get("slug") or "")
+PY
+)"
+    source="$(python - "${meta}" <<'PY'
+import json
+import sys
+print((json.loads(sys.argv[1]) or {}).get("source") or "")
+PY
+)"
+    output_dir="$(python - "${meta}" <<'PY'
+import json
+import sys
+print((json.loads(sys.argv[1]) or {}).get("output_dir") or "")
+PY
+)"
+    echo "- active_runtime: label=${label} bundle=${bundle:-unknown} source=${source:-unknown} slug=${slug:-unknown} output_dir=${output_dir:-${runtime_dir}} services=${running_count} dir=${runtime_dir}"
+    count=$((count + 1))
+  done < <(active_runtime_rows)
+
+  if (( count == 0 )); then
+    echo "- active_runtime: none"
+  fi
+}
+
+
+enforce_single_active_baseline() {
+  local requested_dir="${1:-}"
+  local command_label="${2:-seed-codex command}"
+  local -a active_dirs=()
+  local -a active_counts=()
+  local runtime_dir running_count label
+
+  if [[ -n "${requested_dir}" ]]; then
+    requested_dir="$(canonical_path "${requested_dir}")"
+  fi
+
+  while IFS=$'\t' read -r runtime_dir running_count; do
+    [[ -n "${runtime_dir}" ]] || continue
+    active_dirs+=("${runtime_dir}")
+    active_counts+=("${running_count}")
+  done < <(active_runtime_rows)
+
+  local active_count="${#active_dirs[@]}"
+  if (( active_count == 0 )); then
+    return 0
+  fi
+
+  if (( active_count > 1 )); then
+    echo "[seed-codex] ERROR: single-baseline guard blocked ${command_label}; multiple active runtimes were detected." >&2
+    local i
+    for ((i=0; i<active_count; i++)); do
+      label="$(describe_runtime_dir "${active_dirs[$i]}")"
+      echo "  - ${label}: ${active_dirs[$i]} services=${active_counts[$i]}" >&2
+    done
+    echo "[seed-codex] Bring all but one baseline down before continuing." >&2
+    return 1
+  fi
+
+  if [[ -n "${requested_dir}" && "${active_dirs[0]}" != "${requested_dir}" ]]; then
+    label="$(describe_runtime_dir "${active_dirs[0]}")"
+    echo "[seed-codex] ERROR: single-baseline guard blocked ${command_label}; active runtime does not match requested attach output dir." >&2
+    echo "  - active: ${label} dir=${active_dirs[0]} services=${active_counts[0]}" >&2
+    echo "  - requested: ${requested_dir}" >&2
+    echo "[seed-codex] Bring the active baseline down before switching." >&2
+    return 1
+  fi
+
+  return 0
+}
+
+
 collect_runtime_candidates() {
   local scan_limit="${SEED_CONTEXT_SCAN_LIMIT:-80}"
   local -a raw_candidates=()
@@ -573,6 +950,8 @@ cmd_context() {
     fi
   done < <(collect_runtime_candidates)
 
+  print_active_runtime_summary
+
   if (( discovered == 0 )); then
     echo "- runtime_compose_scan: no compose targets discovered"
     echo "- next_step_hint: set *_OUTPUT_DIR or pass attach_output_dir explicitly."
@@ -606,11 +985,21 @@ cmd_up() {
   require_tokens
   start_seedops
   start_seedagent
+  local current_active_json previous_active_json
+  current_active_json="$(current_active_runtime_json || true)"
+  previous_active_json="$(cat "${ACTIVE_RUNTIME_STATE_FILE}" 2>/dev/null || true)"
+  if [[ -n "${current_active_json}" && -n "${previous_active_json}" && "${current_active_json}" != "${previous_active_json}" ]]; then
+    echo "[seed-codex] WARNING: active runtime changed since the last recorded session." >&2
+    echo "[seed-codex] A fresh UI thread is recommended to avoid stale conversational context." >&2
+  fi
+  sync_active_runtime_workspace || true
   render_codex_config
 
-  echo
-  cmd_context || true
-  echo
+  if [[ "${SEED_CODEX_SKIP_CONTEXT_SNAPSHOT:-0}" != "1" ]]; then
+    echo
+    cmd_context || true
+    echo
+  fi
   echo "[seed-codex] Ready"
   echo "  export CODEX_HOME='${CODEX_HOME_RESOLVED}'"
   echo "  SEED_CODEX_BIN=/path/to/codex scripts/seed-codex ui"
@@ -639,6 +1028,8 @@ cmd_status() {
   echo
   print_service_status "SeedOps MCP" "$SEEDOPS_PID_FILE" "$SEEDOPS_LOG_FILE" "$SEED_MCP_URL"
   print_service_status "SeedAgent MCP" "$SEEDAGENT_PID_FILE" "$SEEDAGENT_LOG_FILE" "$SEED_AGENT_MCP_URL"
+  echo
+  print_active_runtime_summary
 }
 
 
@@ -647,7 +1038,7 @@ cmd_inspect_usage() {
 Usage: scripts/seed-codex inspect [args]
 
 Options:
-  --format <markdown|json>            Output format (default: markdown)
+  --format <markdown|json|html>       Output format (default: markdown)
   --out <path>                        Optional output file
 EOF
 }
@@ -677,6 +1068,70 @@ cmd_inspect() {
     cmd+=(--out "${out_path}")
   fi
   "${cmd[@]}"
+}
+
+
+cmd_inspect_dashboard_usage() {
+  cat <<EOF
+Usage: scripts/seed-codex inspect-dashboard [args]
+
+Options:
+  --out <path>                        Output HTML path (default: /tmp/seed-codex-inspect-dashboard.html)
+  --serve                             Start a lightweight local HTTP server for the generated dashboard
+  --port <port>                       HTTP port when --serve is used (default: 8765)
+EOF
+}
+
+
+cmd_inspect_dashboard() {
+  require_cmd python
+
+  local out_path="/tmp/seed-codex-inspect-dashboard.html"
+  local serve="off"
+  local port="8765"
+
+  while [[ $# -gt 0 ]]; do
+    case "$1" in
+      --out) out_path="$(resolve_path_in_repo "${2:-}")"; shift 2 ;;
+      --serve) serve="on"; shift 1 ;;
+      --port) port="${2:-8765}"; shift 2 ;;
+      -h|--help) cmd_inspect_dashboard_usage; return 0 ;;
+      *)
+        echo "[seed-codex] ERROR: unknown inspect-dashboard arg: $1" >&2
+        return 1
+        ;;
+    esac
+  done
+
+  mkdir -p "$(dirname "${out_path}")"
+  python "${SEED_AGENT_DIR}/scripts/seed_codex_assets.py" \
+    inspect \
+    --codex-home "${CODEX_HOME_RESOLVED}" \
+    --config "${CODEX_CONFIG}" \
+    --format html \
+    --out "${out_path}" >/dev/null
+  echo "[seed-codex] inspect dashboard: ${out_path}"
+
+  if [[ "${serve}" == "on" ]]; then
+    mkdir -p "$LOG_DIR"
+    stop_service "Inspect dashboard" "$INSPECT_DASHBOARD_PID_FILE" >/dev/null 2>&1 || true
+    local serve_dir
+    serve_dir="$(dirname "${out_path}")"
+    (
+      cd "${serve_dir}"
+      spawn_detached \
+        "$INSPECT_DASHBOARD_PID_FILE" \
+        "$INSPECT_DASHBOARD_LOG_FILE" \
+        python -m http.server "${port}" --bind 127.0.0.1 --directory "${serve_dir}"
+    )
+    local base_name
+    base_name="$(basename "${out_path}")"
+    wait_http "Inspect dashboard" "http://127.0.0.1:${port}/${base_name}" 10 || {
+      tail -n 40 "$INSPECT_DASHBOARD_LOG_FILE" || true
+      return 1
+    }
+    echo "[seed-codex] inspect dashboard url: http://127.0.0.1:${port}/${base_name}"
+  fi
 }
 
 
@@ -719,7 +1174,7 @@ EOF
   fi
   local codex_cmd
   codex_cmd="$(detect_codex_cmd)"
-  cmd_up
+  SEED_CODEX_SKIP_CONTEXT_SNAPSHOT=1 cmd_up
   echo "[seed-codex] Launching Codex UI (profile=seed_codex_ops, bin=${codex_cmd})"
   cd "$SEED_AGENT_DIR"
   CODEX_HOME="$CODEX_HOME_RESOLVED" exec "$codex_cmd" --profile seed_codex_ops "$@"
@@ -973,6 +1428,8 @@ cmd_probe_context() {
     return 1
   fi
 
+  enforce_single_active_baseline "${attach_output_dir}" "probe-context" || return 1
+
   cmd_up
 
   local ts run_dir prompt_file schema_file transcript_file output_file summary_file
@@ -1160,6 +1617,44 @@ cmd_audit_runtime() {
 }
 
 
+cmd_experiment_table_usage() {
+  cat <<EOF
+Usage: scripts/seed-codex experiment-table [args]
+
+Options:
+  --format <markdown|json>            Output format (default: markdown)
+  --bundles <Z12,Z13,...>             Optional comma-separated bundle ids
+EOF
+}
+
+
+cmd_experiment_table() {
+  require_cmd python
+
+  local format="markdown"
+  local bundles=""
+  local -a cmd=()
+
+  while [[ $# -gt 0 ]]; do
+    case "$1" in
+      --format) format="${2:-markdown}"; shift 2 ;;
+      --bundles) bundles="${2:-}"; shift 2 ;;
+      -h|--help) cmd_experiment_table_usage; return 0 ;;
+      *)
+        echo "[seed-codex] ERROR: unknown experiment-table arg: $1" >&2
+        return 1
+        ;;
+    esac
+  done
+
+  cmd=(python "${SEED_EMAIL_DIR}/scripts/render_agent_experiment_table.py" --format "${format}")
+  if [[ -n "${bundles}" ]]; then
+    cmd+=(--bundles "${bundles}")
+  fi
+  "${cmd[@]}"
+}
+
+
 cmd_plan_usage() {
   cat <<EOF
 Usage: scripts/seed-codex plan "<request>" [args]
@@ -1217,6 +1712,8 @@ cmd_plan() {
   if [[ -n "${attach_output_dir}" ]]; then
     attach_output_dir="$(canonical_path "${attach_output_dir}")"
   fi
+
+  enforce_single_active_baseline "${attach_output_dir}" "plan" || return 1
 
   local kwargs_json
   kwargs_json="$(python - "${request}" "${policy_profile}" "${workspace_name}" "${attach_output_dir}" "${attach_name_regex}" <<'PY'
@@ -1304,6 +1801,8 @@ cmd_run() {
   if [[ -n "${attach_output_dir}" ]]; then
     attach_output_dir="$(canonical_path "${attach_output_dir}")"
   fi
+
+  enforce_single_active_baseline "${attach_output_dir}" "run" || return 1
 
   local follow_job_bool download_artifacts_bool
   follow_job_bool="$(_mission_bool "${follow_job}")"
@@ -1410,9 +1909,20 @@ try:
         "seed_agent_run",
         "seed_agent_task_execute",
     }
-    raw = client.call_tool(tool_name, kwargs, retry_on_failure=retry_on_failure).strip()
+    timeout_seconds = 600.0 if method in {
+        "seed_agent_run",
+        "seed_agent_task_execute",
+    } else 60.0
+    raw = client.call_tool(
+        tool_name,
+        kwargs,
+        retry_on_failure=retry_on_failure,
+        timeout_seconds=timeout_seconds,
+    ).strip()
     if not raw:
         raise RuntimeError("MCP tool returned no text payload")
+    if raw.startswith("Error calling "):
+        raise RuntimeError(raw)
     result = json.loads(raw)
     print(json.dumps(result, indent=2, ensure_ascii=False))
 except Exception as exc:
@@ -1494,6 +2004,7 @@ print(os.path.abspath(os.path.expanduser(sys.argv[1])))
 PY
 )"
   fi
+  enforce_single_active_baseline "${attach_output_dir}" "mission start" || return 1
   local kwargs_json
   kwargs_json="$(python - "$task_id" "$objective" "$workspace_name" "$attach_output_dir" "$attach_name_regex" "$context_json" <<'PY'
 import json
@@ -1699,6 +2210,8 @@ cmd_verify() {
     echo "[seed-codex] ERROR: attach output dir not found: ${attach_output_dir}" >&2
     return 1
   fi
+
+  enforce_single_active_baseline "${attach_output_dir}" "verify" || return 1
 
   local include_task_catalog_bool include_netops_run_bool
   include_task_catalog_bool="$(_mission_bool "${include_task_catalog}")"
@@ -1943,6 +2456,9 @@ main() {
       cmd_down
       cmd_up
       ;;
+    rebind-current)
+      cmd_rebind_current "$@"
+      ;;
     context)
       cmd_context
       ;;
@@ -1964,11 +2480,17 @@ main() {
     audit-runtime)
       cmd_audit_runtime "$@"
       ;;
+    experiment-table)
+      cmd_experiment_table "$@"
+      ;;
     verify)
       cmd_verify "$@"
       ;;
     inspect)
       cmd_inspect "$@"
+      ;;
+    inspect-dashboard)
+      cmd_inspect_dashboard "$@"
       ;;
     status)
       cmd_status

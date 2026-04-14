@@ -1,0 +1,21 @@
+{
+  "command": "set -euo pipefail\nWORKDIR=/var/tmp/seedops-as150-router0-migrate\nsystemctl status bird --no-pager > \"$WORKDIR/final_bird_systemctl.txt\" 2>&1 || true\nsystemctl status frr --no-pager > \"$WORKDIR/final_frr_systemctl.txt\" 2>&1 || true\njournalctl -u bird -n 200 --no-pager > \"$WORKDIR/final_bird_journal.txt\" 2>&1 || true\njournalctl -u frr -n 200 --no-pager > \"$WORKDIR/final_frr_journal.txt\" 2>&1 || true\nls -la \"$WORKDIR\"",
+  "command_hash": "f71177bc2bfb",
+  "counts": {
+    "total": 1,
+    "ok": 0,
+    "fail": 1
+  },
+  "results": [
+    {
+      "ok": false,
+      "exit_code": 1,
+      "output": "Error response from daemon: container eb07f10eea0c5b4864491d362a312c025cbc305450a8e42891551ae95c60a567 is not running\n",
+      "error": "Error response from daemon: container eb07f10eea0c5b4864491d362a312c025cbc305450a8e42891551ae95c60a567 is not running"
+    }
+  ],
+  "backend": "cli",
+  "fail_reasons": {
+    "Error response from daemon: container eb07f10eea0c5b4864491d362a312c025cbc305450a8e42891551ae95c60a567 is not running": 1
+  }
+}

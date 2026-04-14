@@ -1,0 +1,18 @@
+{
+  "command": "set -euo pipefail\nWORKDIR=/var/tmp/seedops-as150-router0-migrate\nmkdir -p \"$WORKDIR\"\ndate -Is > \"$WORKDIR/pre_timestamp.txt\"\nuname -a > \"$WORKDIR/pre_uname.txt\" 2>&1 || true\ncat /etc/os-release > \"$WORKDIR/pre_os_release.txt\" 2>&1 || true\ncp -a /etc/bird \"$WORKDIR/etc_bird_backup_pre\" 2>/dev/null || true\ncp -a /etc/frr \"$WORKDIR/etc_frr_backup_pre\" 2>/dev/null || true\nbirdc show protocols > \"$WORKDIR/pre_bird_protocols.txt\" 2>&1 || true\nbirdc show protocols all > \"$WORKDIR/pre_bird_protocols_all.txt\" 2>&1 || true\nbirdc show route count > \"$WORKDIR/pre_bird_route_count.txt\" 2>&1 || true\nbirdc show status > \"$WORKDIR/pre_bird_status.txt\" 2>&1 || true\nip -brief addr > \"$WORKDIR/pre_ip_addr.txt\" 2>&1 || true\nip route show > \"$WORKDIR/pre_ip_route.txt\" 2>&1 || true\nsystemctl status bird --no-pager > \"$WORKDIR/pre_bird_systemctl.txt\" 2>&1 || true\nsystemctl status frr --no-pager > \"$WORKDIR/pre_frr_systemctl.txt\" 2>&1 || true\necho \"$WORKDIR\"",
+  "command_hash": "155dfaa7b923",
+  "counts": {
+    "total": 1,
+    "ok": 1,
+    "fail": 0
+  },
+  "results": [
+    {
+      "ok": true,
+      "exit_code": 0,
+      "output": "timeout: failed to run command 'set': No such file or directory\n/var/tmp/seedops-as150-router0-migrate\n/var/tmp/seedops-as150-router0-migrate\n"
+    }
+  ],
+  "backend": "cli",
+  "fail_reasons": {}
+}

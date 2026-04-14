@@ -46,6 +46,8 @@ _DANGEROUS_COMMAND_PATTERNS = [
 
 _SAFE_COMMAND_SNIPPETS = [
     "birdc show",
+    "vtysh -c 'show",
+    'vtysh -c "show',
     "ip route",
     "ip addr",
     "ip neigh",

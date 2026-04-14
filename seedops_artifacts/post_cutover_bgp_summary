@@ -1,0 +1,11 @@
+{
+  "counts": {
+    "nodes": 0,
+    "nodes_ok": 0,
+    "nodes_error": 0,
+    "bgp_up": 0,
+    "bgp_down": 0
+  },
+  "nodes": [],
+  "backend": "bird"
+}

@@ -83,6 +83,24 @@ def test_streamable_http_client_can_disable_retry_for_non_idempotent_calls(monke
     assert state["connect_calls"] == 0
 
 
+def test_streamable_http_client_honors_custom_timeout_seconds():
+    client = StreamableHttpMCPClient(url="http://127.0.0.1:8000/mcp", token="t")
+    client._connected = True
+
+    observed = {"timeout_seconds": None}
+
+    def fake_run(coro, *, timeout_seconds: float = 30.0):
+        observed["timeout_seconds"] = timeout_seconds
+        coro.close()
+        return '{"ok":true}'
+
+    client._run = fake_run  # type: ignore[method-assign]
+
+    out = client.call_tool("seed_agent_task_execute", {}, retry_on_failure=False, timeout_seconds=180.0)
+    assert out == '{"ok":true}'
+    assert observed["timeout_seconds"] == 180.0
+
+
 def test_streamable_http_client_explains_cancelled_error_as_auth_failure(monkeypatch):
     client = StreamableHttpMCPClient(url="http://127.0.0.1:8100/mcp", token="wrong-token")
     client._connected = True
@@ -100,6 +118,24 @@ def test_streamable_http_client_explains_cancelled_error_as_auth_failure(monkeyp
     assert "Error calling seed_agent_task_begin" in out
     assert "probable invalid bearer token" in out
     assert "HTTP 401 Unauthorized" in out
+
+
+def test_streamable_http_client_marks_transport_noise_for_task_execute(monkeypatch):
+    client = StreamableHttpMCPClient(url="http://127.0.0.1:8100/mcp", token="t")
+    client._connected = True
+
+    def noisy_failure(coro, *, timeout_seconds: float = 30.0):
+        coro.close()
+        raise RuntimeError("ClosedResourceError: sender already closed")
+
+    monkeypatch.setattr(client_module, "_probe_http_auth", lambda *args, **kwargs: (400, ""))
+    client._run = noisy_failure  # type: ignore[method-assign]
+    client.close = lambda: None  # type: ignore[method-assign]
+    client.connect = lambda: None  # type: ignore[method-assign]
+
+    out = client.call_tool("seed_agent_task_execute", {}, retry_on_failure=False)
+    assert "Error calling seed_agent_task_execute" in out
+    assert "check task/job status before retrying" in out
 
 
 def test_direct_client_parses_tuple_wrapped_dynamic_tool_result():

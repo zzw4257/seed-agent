@@ -1,0 +1,22 @@
+{
+  "counts": {
+    "nodes": 1,
+    "nodes_ok": 0,
+    "nodes_error": 1,
+    "bgp_up": 0,
+    "bgp_down": 0
+  },
+  "nodes": [
+    {
+      "ok": false,
+      "backend": "bird",
+      "bgp": {
+        "up": 0,
+        "down": 0
+      },
+      "raw_head": "\n...[truncated]",
+      "error": "timeout"
+    }
+  ],
+  "backend": "bird"
+}

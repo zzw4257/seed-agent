@@ -1,0 +1,4 @@
+interface:
+  display_name: "SEED Runtime Operator"
+  short_description: "Operate an anonymous live SEED runtime from symptoms and evidence"
+  default_prompt: "Use $seed-runtime-operator to take over the current running SEED runtime, reason from runtime symptoms, and choose the highest-level valid tool path."

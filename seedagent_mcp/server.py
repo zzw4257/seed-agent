@@ -69,7 +69,7 @@ def register_tools(app: FastMCP) -> None:
         attach_output_dir: str | None = None,
         attach_name_regex: str | None = None,
         policy_profile: str = "read_only",
-        visibility_mode: str = "runtime_full",
+        visibility_mode: str | None = None,
     ) -> str:
         """Compile a high-level OPS request into a SeedOps playbook."""
 
@@ -94,10 +94,10 @@ def register_tools(app: FastMCP) -> None:
         attach_output_dir: str | None = None,
         attach_name_regex: str | None = None,
         policy_profile: str = "read_only",
-        visibility_mode: str = "runtime_full",
+        visibility_mode: str | None = None,
         follow_job: bool = True,
         download_artifacts: bool = False,
-        artifacts_dir: str = "./seedops_artifacts",
+        artifacts_dir: str | None = None,
     ) -> str:
         """Execute an OPS request end-to-end: compile, run, follow job, collect artifacts."""
 
@@ -152,7 +152,7 @@ def register_tools(app: FastMCP) -> None:
         attach_output_dir: str | None = None,
         attach_name_regex: str | None = None,
         context_json: str = "{}",
-        visibility_mode: str = "runtime_full",
+        visibility_mode: str | None = None,
     ) -> str:
         """Open a task session and return missing inputs/confirmation requirements."""
 
@@ -185,7 +185,7 @@ def register_tools(app: FastMCP) -> None:
         approval_token: str | None = None,
         follow_job: bool = True,
         download_artifacts: bool = False,
-        artifacts_dir: str = "./seedops_artifacts",
+        artifacts_dir: str | None = None,
     ) -> str:
         """Execute a prepared task session through Seed-Agent orchestration."""
 
@@ -227,7 +227,7 @@ def register_tools(app: FastMCP) -> None:
         attach_output_dir: str | None = None,
         attach_name_regex: str | None = None,
         policy_profile: str = "read_only",
-        visibility_mode: str = "runtime_full",
+        visibility_mode: str | None = None,
     ) -> str:
         """Deprecated alias for seed_agent_plan."""
 
@@ -252,10 +252,10 @@ def register_tools(app: FastMCP) -> None:
         attach_output_dir: str | None = None,
         attach_name_regex: str | None = None,
         policy_profile: str = "read_only",
-        visibility_mode: str = "runtime_full",
+        visibility_mode: str | None = None,
         follow_job: bool = True,
         download_artifacts: bool = False,
-        artifacts_dir: str = "./seedops_artifacts",
+        artifacts_dir: str | None = None,
     ) -> str:
         """Deprecated alias for seed_agent_run."""
 

@@ -1,6 +1,11 @@
 import importlib
 import sys
+from pathlib import Path
 from types import SimpleNamespace
+
+REPO_ROOT = Path(__file__).resolve().parents[1]
+if str(REPO_ROOT) not in sys.path:
+    sys.path.insert(0, str(REPO_ROOT))
 
 
 def _load_provider(monkeypatch, **env):
@@ -87,3 +92,82 @@ def test_gpt5_temperature_is_omitted_when_config_requests_unsupported_value(monk
     out = provider.get_completion([{"role": "user", "content": "hi"}], temperature=0.1)
     assert out == "OK"
     assert "temperature" not in captured
+
+
+def test_get_completion_retries_with_stream_when_gateway_requires_it(monkeypatch):
+    provider = _load_provider(
+        monkeypatch,
+        LLM_BASE_URL="https://example.invalid/v1",
+        OPENAI_API_BASE="https://example.invalid/v1",
+        LLM_API_KEY="k",
+        OPENAI_API_KEY="k",
+        LLM_MODEL="gpt-5.4",
+    )
+
+    calls: list[dict[str, object]] = []
+
+    def fake_completion(**kwargs):
+        calls.append(dict(kwargs))
+        if not kwargs.get("stream"):
+            raise RuntimeError("Stream must be set to true")
+        return iter(
+            [
+                SimpleNamespace(
+                    choices=[SimpleNamespace(delta=SimpleNamespace(content="O"), finish_reason=None)],
+                    usage=None,
+                    model="openai/gpt-5.4",
+                ),
+                SimpleNamespace(
+                    choices=[SimpleNamespace(delta=SimpleNamespace(content="K"), finish_reason="stop")],
+                    usage=SimpleNamespace(prompt_tokens=2, completion_tokens=1, total_tokens=3),
+                    model="openai/gpt-5.4",
+                ),
+            ]
+        )
+
+    monkeypatch.setattr(provider, "completion", fake_completion)
+
+    out = provider.get_completion([{"role": "user", "content": "hi"}])
+    assert out == "OK"
+    assert len(calls) == 2
+    assert "stream" not in calls[0]
+    assert calls[1]["stream"] is True
+
+
+def test_get_completion_with_metadata_aggregates_streaming_response(monkeypatch):
+    provider = _load_provider(
+        monkeypatch,
+        LLM_BASE_URL="https://example.invalid/v1",
+        OPENAI_API_BASE="https://example.invalid/v1",
+        LLM_API_KEY="k",
+        OPENAI_API_KEY="k",
+        LLM_MODEL="gpt-5.4",
+    )
+
+    def fake_completion(**kwargs):
+        if not kwargs.get("stream"):
+            raise RuntimeError("Stream must be set to true")
+        return iter(
+            [
+                SimpleNamespace(
+                    choices=[SimpleNamespace(delta=SimpleNamespace(content="hello "), finish_reason=None)],
+                    usage=None,
+                    model="openai/gpt-5.4",
+                ),
+                SimpleNamespace(
+                    choices=[SimpleNamespace(delta=SimpleNamespace(content="world"), finish_reason="stop")],
+                    usage=SimpleNamespace(prompt_tokens=4, completion_tokens=2, total_tokens=6),
+                    model="openai/gpt-5.4",
+                ),
+            ]
+        )
+
+    monkeypatch.setattr(provider, "completion", fake_completion)
+
+    out = provider.get_completion_with_metadata([{"role": "user", "content": "hi"}])
+    assert out == {
+        "content": "hello world",
+        "model": "openai/gpt-5.4",
+        "usage": {"prompt_tokens": 4, "completion_tokens": 2, "total_tokens": 6},
+        "finish_reason": "stop",
+    }

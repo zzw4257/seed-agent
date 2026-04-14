@@ -1,0 +1,4 @@
+interface:
+  display_name: "SEED Behavior Verification"
+  short_description: "Verify whether seed-codex behavior is truly demo-ready"
+  default_prompt: "Use $seed-behavior-verification to inspect planner mode, fallback use, artifacts, rollback, and evidence quality before trusting a demo result."

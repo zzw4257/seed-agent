@@ -1,0 +1,12 @@
+{
+  "command": "bash -lc '\nset -euo pipefail\nBASE=/var/tmp/seedops/r4_bird_to_frr\npython3 - <<\"PY\"\nimport pathlib, re, json\nbase = pathlib.Path(\"/var/tmp/seedops/r4_bird_to_frr\")\npre = base.joinpath(\"bird_route_count.pre.txt\").read_text(errors=\"ignore\")\npost = base.joinpath(\"bird_route_count.rollback.txt\").read_text(errors=\"ignore\")\nnums_pre = re.findall(r\"([0-9]+)\", pre)\nnums_post = re.findall(r\"([0-9]+)\", post)\nreport = {\n    \"pre_route_count_text\": pre.strip(),\n    \"rollback_route_count_text\": post.strip(),\n    \"pre_numbers\": nums_pre,\n    \"rollback_numbers\": nums_post,\n    \"route_count_text_identical\": pre.strip() == post.strip()\n}\nbase.joinpath(\"rollback_recovery_report.json\").write_text(json.dumps(report, indent=2))\nprint(json.dumps(report, indent=2))\nPY\n'",
+  "command_hash": "7d8df067c61a",
+  "counts": {
+    "total": 0,
+    "ok": 0,
+    "fail": 0
+  },
+  "results": [],
+  "backend": "cli",
+  "fail_reasons": {}
+}

@@ -1,0 +1,4 @@
+interface:
+  display_name: "SEED BGP Looking Glass"
+  short_description: "Compare and keep checking route-state and event-view BGP surfaces"
+  default_prompt: "Use $seed-bgp-looking-glass to identify the current route-state and event-view surfaces, explain their difference, and keep checking their health when asked."

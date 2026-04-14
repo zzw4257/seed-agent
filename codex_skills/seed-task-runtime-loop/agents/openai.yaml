@@ -1,0 +1,4 @@
+interface:
+  display_name: "SEED Task Runtime Loop"
+  short_description: "Run begin/reply/execute/status mission flows on live runtimes"
+  default_prompt: "Use $seed-task-runtime-loop when the current request needs a repeatable task contract, approval gate, rollback-aware execution, or status/report tracking."

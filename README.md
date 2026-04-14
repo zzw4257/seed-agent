@@ -295,7 +295,7 @@ Unified entrypoint (`scripts/seed-codex`) supports:
 - `plan`: compile plan from one request string
 - `run`: execute one request string with sensible defaults
 - `ui`: run Codex with `seed_codex_ops` profile and project-scoped `CODEX_HOME`
-  - lookup order: `SEED_CODEX_BIN` -> `codex` in `PATH` -> VSCode extension bundled binary
+  - lookup order: `SEED_CODEX_BIN` -> project-built `third_party/codex/codex-rs/target/{release,debug}/codex` -> `codex` in `PATH` -> VSCode extension bundled binary
 - `verify`: closed-loop capability probe (policy gate + planning + execution)
 - `status` / `logs` / `down`: daily ops lifecycle
 - `mission`: task-engine workflow (`list/start/reply/execute/status`)

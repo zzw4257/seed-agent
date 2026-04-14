@@ -1,0 +1,4 @@
+interface:
+  display_name: "SEED BGP Control Plane"
+  short_description: "Handle BIRD/FRR/ExaBGP control-plane analysis in running labs"
+  default_prompt: "Use $seed-bgp-control-plane to analyze the current runtime's BGP speakers, backend evidence, and observability surfaces before proposing actions."

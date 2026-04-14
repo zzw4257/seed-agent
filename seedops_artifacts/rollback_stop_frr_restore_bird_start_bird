@@ -1,0 +1,12 @@
+{
+  "command": "bash -lc '\nset -euo pipefail\nBASE=/var/tmp/seedops/r4_bird_to_frr\nif command -v systemctl >/dev/null 2>&1; then\n  systemctl stop frr || systemctl stop frr.service || true\nelse\n  service frr stop || true\nfi\nif [ -d \"$BASE/backup/etc_bird.dir\" ]; then\n  rm -rf /etc/bird || true\n  cp -a \"$BASE/backup/etc_bird.dir\" /etc/bird\nfi\nif [ -f \"$BASE/backup/bird.conf\" ]; then\n  cp -f \"$BASE/backup/bird.conf\" /etc/bird.conf\nfi\nif command -v systemctl >/dev/null 2>&1; then\n  systemctl restart bird || systemctl start bird || systemctl start bird.service\nelse\n  service bird restart || service bird start\nfi\nsleep 5\nbirdc show protocols all > \"$BASE/bird_protocols_all.rollback.txt\"\nbirdc show route count > \"$BASE/bird_route_count.rollback.txt\"\n'",
+  "command_hash": "e7ad3dce0fbf",
+  "counts": {
+    "total": 0,
+    "ok": 0,
+    "fail": 0
+  },
+  "results": [],
+  "backend": "cli",
+  "fail_reasons": {}
+}

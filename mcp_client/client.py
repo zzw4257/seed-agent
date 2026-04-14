@@ -106,6 +106,20 @@ def _explain_http_mcp_failure(url: str, token: str, exc: Exception, *, phase: st
     return message
 
 
+def _transport_noise_hint(tool_name: str, exc: Exception) -> str:
+    msg = _format_exc(exc).lower()
+    noisy = (
+        "closedresourceerror",
+        "unexpected asgi message",
+        "broken pipe",
+        "connection closed",
+        "client disconnected",
+    )
+    if any(token in msg for token in noisy) and tool_name in {"seed_agent_task_execute", "seed_agent_run"}:
+        return "transport may have closed after dispatch; check task/job status before retrying"
+    return ""
+
+
 def _discover_seed_mcp_server_dir() -> str:
     """Resolve the integrated-repo `mcp-server` directory."""
     env_dir = (os.environ.get("SEED_MCP_SERVER_DIR") or "").strip()
@@ -547,11 +561,18 @@ class StreamableHttpMCPClient:
                 out.append(str(item))
         return "\n".join([s for s in out if s is not None])
 
-    def call_tool(self, tool_name: str, arguments: Dict[str, Any], *, retry_on_failure: bool = True) -> str:
+    def call_tool(
+        self,
+        tool_name: str,
+        arguments: Dict[str, Any],
+        *,
+        retry_on_failure: bool = True,
+        timeout_seconds: float = 60.0,
+    ) -> str:
         if not self._connected:
             raise RuntimeError("Not connected. Call connect() first.")
         try:
-            return self._run(self._async_call_tool(tool_name, arguments), timeout_seconds=60.0)
+            return self._run(self._async_call_tool(tool_name, arguments), timeout_seconds=timeout_seconds)
         except (Exception, asyncio.CancelledError) as first_exc:
             first_msg = _explain_http_mcp_failure(
                 self.url,
@@ -559,6 +580,9 @@ class StreamableHttpMCPClient:
                 first_exc,
                 phase=f"call_tool:{tool_name}",
             )
+            hint = _transport_noise_hint(tool_name, first_exc)
+            if hint:
+                first_msg = f"{first_msg}; {hint}"
             if not retry_on_failure:
                 return f"Error calling {tool_name}: {first_msg}"
             # Streamable HTTP sessions can become stale after transport hiccups.
@@ -566,7 +590,7 @@ class StreamableHttpMCPClient:
             try:
                 self.close()
                 self.connect()
-                return self._run(self._async_call_tool(tool_name, arguments), timeout_seconds=60.0)
+                return self._run(self._async_call_tool(tool_name, arguments), timeout_seconds=timeout_seconds)
             except (Exception, asyncio.CancelledError) as retry_exc:
                 retry_msg = _explain_http_mcp_failure(
                     self.url,

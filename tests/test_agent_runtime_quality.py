@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import ast
+import json
 import os
 import re
 import subprocess
@@ -18,6 +19,7 @@ SEEDOPS_TOOLS_FILE = REPO_ROOT / "mcp-server" / "seedops" / "__init__.py"
 SEEDAGENT_TOOLS_FILE = REPO_ROOT / "subrepos" / "seed-agent" / "seedagent_mcp" / "server.py"
 SEEDOPS_PLAYBOOKS_FILE = REPO_ROOT / "mcp-server" / "seedops" / "playbooks.py"
 SEED_CODEX_SCRIPT = REPO_ROOT / "scripts" / "seed-codex"
+EXPERIMENT_TABLE_SCRIPT = REPO_ROOT / "scripts" / "render_agent_experiment_table.py"
 
 _READ_ONLY_MUTATION_PATTERNS = [
     re.compile(pattern, re.IGNORECASE)
@@ -120,6 +122,73 @@ def _is_selector_bounded(selector) -> bool:
     return False
 
 
+def _write_compose_output(output_dir: Path, *, container_name: str) -> None:
+    output_dir.mkdir(parents=True, exist_ok=True)
+    compose = {
+        "services": {
+            "svc": {
+                "image": "busybox",
+                "container_name": container_name,
+            }
+        }
+    }
+    (output_dir / "docker-compose.yml").write_text(yaml.safe_dump(compose, sort_keys=False), encoding="utf-8")
+
+
+def _compose_container_names(output_dir: Path) -> list[str]:
+    compose = _load_yaml(output_dir / "docker-compose.yml")
+    names: list[str] = []
+    for service in (compose.get("services") or {}).values():
+        if not isinstance(service, dict):
+            continue
+        name = str(service.get("container_name") or "").strip()
+        if name:
+            names.append(name)
+    return names
+
+
+def _write_fake_docker(tmp_path: Path, inspect_map: dict[str, dict[str, str]]) -> Path:
+    fake_bin = tmp_path / "bin"
+    fake_bin.mkdir(parents=True, exist_ok=True)
+    docker_path = fake_bin / "docker"
+    docker_path.write_text(
+        "\n".join(
+            [
+                "#!/usr/bin/env python3",
+                "import json",
+                "import os",
+                "import sys",
+                "mapping = json.loads(os.environ.get('FAKE_DOCKER_INSPECT_MAP', '{}'))",
+                "argv = sys.argv[1:]",
+                "if argv and argv[0] == 'inspect':",
+                "    name = argv[-1]",
+                "    meta = mapping.get(name)",
+                "    if meta is None:",
+                "        raise SystemExit(1)",
+                "    print(f\"true|{meta['workdir']}|{meta['config']}\")",
+                "    raise SystemExit(0)",
+                "raise SystemExit(1)",
+            ]
+        )
+        + "\n",
+        encoding="utf-8",
+    )
+    docker_path.chmod(0o755)
+    return fake_bin
+
+
+def _seed_codex_env(tmp_path: Path, *, inspect_map: dict[str, dict[str, str]], extra_env: dict[str, str]) -> dict[str, str]:
+    fake_bin = _write_fake_docker(tmp_path, inspect_map)
+    env = dict(os.environ)
+    env.update(extra_env)
+    env["PATH"] = f"{fake_bin}:{env['PATH']}"
+    env["FAKE_DOCKER_INSPECT_MAP"] = json.dumps(inspect_map)
+    env["SEED_EMAIL_DIR"] = str(REPO_ROOT)
+    env["CODEX_HOME"] = str(REPO_ROOT / "subrepos" / "seed-agent" / ".codex-seed-agent")
+    env["SEED_CONTEXT_SCAN_LIMIT"] = "0"
+    return env
+
+
 def test_agent_specific_bundles_match_registered_tools_and_runtime_outputs():
     seedops_tools = _tool_names_from_register_tools(SEEDOPS_TOOLS_FILE, "mcp")
     seedagent_tools = _tool_names_from_register_tools(SEEDAGENT_TOOLS_FILE, "app")
@@ -163,6 +232,7 @@ def test_seed_codex_wrapper_help_surface_is_available():
     for argv, needle in [
         ([str(SEED_CODEX_SCRIPT), "help"], "Usage: scripts/seed-codex"),
         ([str(SEED_CODEX_SCRIPT), "mission", "help"], "Usage: scripts/seed-codex mission"),
+        ([str(SEED_CODEX_SCRIPT), "experiment-table", "--format", "markdown", "--bundles", "Z12,Z13,Z14"], "| Bundle | Source | Status |"),
     ]:
         result = subprocess.run(
             argv,
@@ -173,6 +243,22 @@ def test_seed_codex_wrapper_help_surface_is_available():
         )
         assert result.returncode == 0, result.stderr
         assert needle in result.stdout
+
+
+def test_experiment_table_script_lists_key_bgp_showcases():
+    assert EXPERIMENT_TABLE_SCRIPT.exists()
+    result = subprocess.run(
+        [str(EXPERIMENT_TABLE_SCRIPT), "--format", "markdown", "--bundles", "Z12,Z13,Z14"],
+        cwd=REPO_ROOT,
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+    assert result.returncode == 0, result.stderr
+    assert "Z12" in result.stdout
+    assert "Z13" in result.stdout
+    assert "Z14" in result.stdout
+    assert "FRR drill" in result.stdout or "FRR" in result.stdout
 
 
 def test_read_only_task_fallbacks_keep_shell_commands_observational():
@@ -238,3 +324,114 @@ def test_mutating_fallbacks_are_scope_bounded_and_rollback_ordered():
                 assert min(rollback_indices) > min(mutation_indices), (
                     f"{task.task_id} rollback appears before mutation in {playbook_path.name}"
                 )
+
+
+def test_seed_codex_status_and_context_print_active_runtime_metadata(tmp_path: Path):
+    output_dir = REPO_ROOT / "examples" / "basic" / "A14_bgp_event_looking_glass" / "output"
+    inspect_map = {
+        name: {
+            "workdir": str(output_dir),
+            "config": str(output_dir / "docker-compose.yml"),
+        }
+        for name in _compose_container_names(output_dir)
+    }
+    env = _seed_codex_env(
+        tmp_path,
+        inspect_map=inspect_map,
+        extra_env={"A14_ACTIVE_OUTPUT_DIR": str(output_dir)},
+    )
+
+    for argv in ([str(SEED_CODEX_SCRIPT), "status"], [str(SEED_CODEX_SCRIPT), "context"]):
+        result = subprocess.run(
+            argv,
+            cwd=REPO_ROOT,
+            capture_output=True,
+            text=True,
+            check=False,
+            env=env,
+        )
+        assert result.returncode == 0, result.stderr
+        assert "bundle=Z14" in result.stdout
+        assert "source=A14_bgp_event_looking_glass" in result.stdout
+        assert f"output_dir={output_dir}" in result.stdout
+
+
+def test_seed_codex_single_baseline_guard_blocks_multiple_active_runtimes(tmp_path: Path):
+    output_a = tmp_path / "baseline-a" / "output"
+    output_b = tmp_path / "baseline-b" / "output"
+    _write_compose_output(output_a, container_name="guard-a")
+    _write_compose_output(output_b, container_name="guard-b")
+
+    inspect_map = {
+        "guard-a": {"workdir": str(output_a), "config": str(output_a / "docker-compose.yml")},
+        "guard-b": {"workdir": str(output_b), "config": str(output_b / "docker-compose.yml")},
+    }
+    env = _seed_codex_env(
+        tmp_path,
+        inspect_map=inspect_map,
+        extra_env={
+            "ALPHA_OUTPUT_DIR": str(output_a),
+            "BETA_OUTPUT_DIR": str(output_b),
+        },
+    )
+
+    result = subprocess.run(
+        [
+            str(SEED_CODEX_SCRIPT),
+            "mission",
+            "start",
+            "--task",
+            "TS_A12_FRR_BACKEND_AUDIT",
+            "--objective",
+            "guard negative path",
+            "--attach-output-dir",
+            str(output_a),
+        ],
+        cwd=REPO_ROOT,
+        capture_output=True,
+        text=True,
+        check=False,
+        env=env,
+    )
+    assert result.returncode != 0
+    assert "single-baseline guard blocked mission start" in result.stderr
+    assert "multiple active runtimes were detected" in result.stderr
+
+
+def test_seed_codex_single_baseline_guard_blocks_attach_mismatch(tmp_path: Path):
+    active_output = tmp_path / "active" / "output"
+    requested_output = tmp_path / "requested" / "output"
+    _write_compose_output(active_output, container_name="guard-active")
+    _write_compose_output(requested_output, container_name="guard-requested")
+
+    inspect_map = {
+        "guard-active": {"workdir": str(active_output), "config": str(active_output / "docker-compose.yml")},
+        "guard-requested": {"workdir": str(requested_output), "config": str(requested_output / "docker-compose.yml")},
+    }
+    env = _seed_codex_env(
+        tmp_path,
+        inspect_map=inspect_map,
+        extra_env={"ACTIVE_OUTPUT_DIR": str(active_output)},
+    )
+
+    result = subprocess.run(
+        [
+            str(SEED_CODEX_SCRIPT),
+            "mission",
+            "start",
+            "--task",
+            "TS_A12_FRR_BACKEND_AUDIT",
+            "--objective",
+            "guard mismatch path",
+            "--attach-output-dir",
+            str(requested_output),
+        ],
+        cwd=REPO_ROOT,
+        capture_output=True,
+        text=True,
+        check=False,
+        env=env,
+    )
+    assert result.returncode != 0
+    assert "single-baseline guard blocked mission start" in result.stderr
+    assert "active runtime does not match requested attach output dir" in result.stderr

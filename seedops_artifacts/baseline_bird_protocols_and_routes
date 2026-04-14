@@ -1,0 +1,12 @@
+{
+  "command": "bash -lc '\nset -euo pipefail\nBASE=/var/tmp/seedops/r4_bird_to_frr\nbirdc show protocols all > \"$BASE/bird_protocols_all.pre.txt\"\nbirdc show route count > \"$BASE/bird_route_count.pre.txt\"\nbirdc show route all > \"$BASE/bird_routes_all.pre.txt\"\ncp -a /etc/bird \"$BASE/etc_bird_backup_dir.pre\" 2>/dev/null || true\ncp -a /etc/bird.conf \"$BASE/bird.conf.pre\" 2>/dev/null || true\n'",
+  "command_hash": "2d63397758d1",
+  "counts": {
+    "total": 0,
+    "ok": 0,
+    "fail": 0
+  },
+  "results": [],
+  "backend": "cli",
+  "fail_reasons": {}
+}

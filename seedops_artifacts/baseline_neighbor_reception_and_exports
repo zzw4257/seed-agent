@@ -1,0 +1,12 @@
+{
+  "command": "bash -lc '\nset -euo pipefail\nBASE=/var/tmp/seedops/r4_bird_to_frr\npython3 - <<\"PY\"\nimport json, subprocess, pathlib, sys\nbase = pathlib.Path(\"/var/tmp/seedops/r4_bird_to_frr\")\npeers = json.loads(base.joinpath(\"ix101_or_all_bgp_protocols.json\").read_text())\nfor p in peers:\n    proto = p[\"protocol\"]\n    nbr = p[\"neighbor\"]\n    safe = proto.replace(\"/\",\"_\")\n    cmds = {\n        f\"bird_show_route_protocol_{safe}.pre.txt\": f\"birdc show route protocol {proto}\",\n        f\"bird_show_route_export_{safe}.pre.txt\": f\"birdc show route export {proto}\",\n        f\"bird_show_route_protocol_count_{safe}.pre.txt\": f\"birdc show route protocol {proto} count\",\n        f\"bird_show_route_export_count_{safe}.pre.txt\": f\"birdc show route export {proto} count\",\n    }\n    for fn, cmd in cmds.items():\n        out = subprocess.run(cmd, shell=True, text=True, capture_output=True)\n        base.joinpath(fn).write_text((out.stdout or \"\") + (\"\\nSTDERR:\\n\" + out.stderr if out.stderr else \"\"))\n    sample_src = base.joinpath(f\"bird_show_route_protocol_{safe}.pre.txt\").read_text(errors=\"ignore\").splitlines()\n    prefixes = []\n    for line in sample_src:\n        line=line.strip()\n        if \"/\" in line and line[0].isdigit():\n            prefixes.append(line.split()[0])\n        if len(prefixes) >= 5:\n            break\n    base.joinpath(f\"sample_prefixes_{safe}.json\").write_text(json.dumps({\"neighbor\": nbr, \"protocol\": proto, \"sample_prefixes\": prefixes}, indent=2))\nprint(\"captured baseline neighbor import/export and sample prefixes\")\nPY\n'",
+  "command_hash": "c70baddcb70a",
+  "counts": {
+    "total": 0,
+    "ok": 0,
+    "fail": 0
+  },
+  "results": [],
+  "backend": "cli",
+  "fail_reasons": {}
+}

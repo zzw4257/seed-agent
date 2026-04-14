@@ -1,0 +1,12 @@
+{
+  "command": "bash -lc '\nset -euo pipefail\nBASE=/var/tmp/seedops/r4_bird_to_frr\nmkdir -p \"$BASE/backup\"\ncp -a /etc/bird \"$BASE/backup/etc_bird.dir\" 2>/dev/null || true\ncp -a /etc/bird.conf \"$BASE/backup/bird.conf\" 2>/dev/null || true\ncp -a /etc/frr \"$BASE/backup/etc_frr.pre\" 2>/dev/null || true\ninstall -d /etc/frr\ncp \"$BASE/generated/frr.conf\" /etc/frr/frr.conf\ntest -s /etc/frr/frr.conf\n'",
+  "command_hash": "cf247086d534",
+  "counts": {
+    "total": 0,
+    "ok": 0,
+    "fail": 0
+  },
+  "results": [],
+  "backend": "cli",
+  "fail_reasons": {}
+}

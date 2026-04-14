@@ -1,0 +1,5 @@
+interface:
+  display_name: "SEED ExaBGP Tool"
+  short_description: "Inspect and explain ExaBGP as a reusable control-plane tool node"
+  default_prompt: "Use $seed-exabgp-tool to identify the ExaBGP tool node in the current runtime, confirm peer/config/event evidence, and explain how it should be reused."
+

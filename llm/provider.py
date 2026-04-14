@@ -12,6 +12,7 @@ import time
 from html import unescape
 from typing import List, Dict, Any, Optional
 from dataclasses import dataclass
+from types import SimpleNamespace
 
 # Load .env file
 from dotenv import load_dotenv
@@ -90,6 +91,18 @@ def _is_transient_error(exc: Exception) -> bool:
     return any(h in msg for h in hints)
 
 
+def _requires_stream_mode(exc: Exception) -> bool:
+    msg = str(exc).lower()
+    hints = (
+        "stream must be set to true",
+        "stream must be true",
+        "stream=true",
+        "'stream': true",
+        "\"stream\": true",
+    )
+    return any(h in msg for h in hints)
+
+
 def _compact_error_message(exc: Exception) -> str:
     raw = str(exc).strip() or repr(exc)
     text = unescape(raw)
@@ -121,6 +134,101 @@ def _effective_temperature(model_name: str, requested_temperature: Optional[floa
     return requested_temperature
 
 
+def _get_field(value: Any, name: str, default: Any = None) -> Any:
+    if value is None:
+        return default
+    if isinstance(value, dict):
+        return value.get(name, default)
+    return getattr(value, name, default)
+
+
+def _normalize_stream_content(content: Any) -> str:
+    if content is None:
+        return ""
+    if isinstance(content, str):
+        return content
+    if isinstance(content, list):
+        parts: list[str] = []
+        for item in content:
+            if isinstance(item, str):
+                parts.append(item)
+                continue
+            text = _get_field(item, "text")
+            if text is None:
+                text = _get_field(item, "content")
+            if isinstance(text, str):
+                parts.append(text)
+        return "".join(parts)
+    return str(content)
+
+
+def _aggregate_stream_response(stream: Any, *, requested_model: str) -> SimpleNamespace:
+    text_parts: list[str] = []
+    finish_reason: str | None = None
+    model_name = requested_model
+    usage = SimpleNamespace(prompt_tokens=0, completion_tokens=0, total_tokens=0)
+    saw_chunk = False
+
+    for chunk in stream:
+        saw_chunk = True
+        chunk_model = _get_field(chunk, "model")
+        if isinstance(chunk_model, str) and chunk_model.strip():
+            model_name = chunk_model
+
+        chunk_usage = _get_field(chunk, "usage")
+        if chunk_usage is not None:
+            usage = SimpleNamespace(
+                prompt_tokens=int(_get_field(chunk_usage, "prompt_tokens", 0) or 0),
+                completion_tokens=int(_get_field(chunk_usage, "completion_tokens", 0) or 0),
+                total_tokens=int(_get_field(chunk_usage, "total_tokens", 0) or 0),
+            )
+
+        choices = _get_field(chunk, "choices") or []
+        if not choices:
+            continue
+
+        choice = choices[0]
+        chunk_finish = _get_field(choice, "finish_reason")
+        if chunk_finish:
+            finish_reason = str(chunk_finish)
+
+        delta = _get_field(choice, "delta")
+        message = _get_field(choice, "message")
+        content = _get_field(delta, "content")
+        if content is None:
+            content = _get_field(message, "content")
+        normalized = _normalize_stream_content(content)
+        if normalized:
+            text_parts.append(normalized)
+
+    if not saw_chunk:
+        raise RuntimeError("streaming completion returned no chunks")
+
+    return SimpleNamespace(
+        choices=[
+            SimpleNamespace(
+                message=SimpleNamespace(content="".join(text_parts)),
+                finish_reason=finish_reason or "stop",
+            )
+        ],
+        usage=usage,
+        model=model_name,
+    )
+
+
+def _completion_with_stream_fallback(params: Dict[str, Any]):
+    if bool(params.get("stream")):
+        return _aggregate_stream_response(completion(**params), requested_model=str(params["model"]))
+    try:
+        return completion(**params)
+    except Exception as exc:
+        if not _requires_stream_mode(exc):
+            raise
+    stream_params = dict(params)
+    stream_params["stream"] = True
+    return _aggregate_stream_response(completion(**stream_params), requested_model=str(params["model"]))
+
+
 def _call_with_resilience(
     *,
     model_name: str,
@@ -145,7 +253,7 @@ def _call_with_resilience(
             if effective_temperature is not None:
                 params["temperature"] = effective_temperature
             params.update(kwargs)
-            return completion(**params)
+            return _completion_with_stream_fallback(params)
         except Exception as exc:
             last_exc = exc
             if attempt >= retries or not _is_transient_error(exc):

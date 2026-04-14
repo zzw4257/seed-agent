@@ -1,0 +1,12 @@
+{
+  "command": "bash -lc '\nset -euo pipefail\nBASE=/var/tmp/seedops/r4_bird_to_frr\nmkdir -p \"$BASE\"\ndate -Is > \"$BASE/timestamp_start.txt\"\nuname -a > \"$BASE/uname.txt\"\n'",
+  "command_hash": "e72fae0b792a",
+  "counts": {
+    "total": 0,
+    "ok": 0,
+    "fail": 0
+  },
+  "results": [],
+  "backend": "cli",
+  "fail_reasons": {}
+}

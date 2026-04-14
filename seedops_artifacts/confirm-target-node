@@ -1,0 +1,44 @@
+[
+  {
+    "node_id": "as150/router0",
+    "asn": 150,
+    "node_name": "router0",
+    "role": "BorderRouter",
+    "classes": [],
+    "container_name": "as150brd-router0-10.150.0.254",
+    "interfaces": [
+      {
+        "name": "net0",
+        "address": "10.150.0.254/24"
+      },
+      {
+        "name": "ix100",
+        "address": "10.100.0.150/24"
+      }
+    ],
+    "loopback": "10.0.0.16",
+    "labels": {
+      "com.docker.compose.config-hash": "e6cd68848eed86d7a8d336ac5eccfb7930258d68c06aa1418d9e169fa4ca80c4",
+      "com.docker.compose.container-number": "1",
+      "com.docker.compose.depends_on": "39e016aa9e819f203ebc1809245a5818:service_started:false",
+      "com.docker.compose.image": "sha256:03c09445d840c7dd5bb61e27f0c34a918c333836318a38d014698d9b8cf839a3",
+      "com.docker.compose.image.builder": "classic",
+      "com.docker.compose.oneoff": "False",
+      "com.docker.compose.project": "output",
+      "com.docker.compose.project.config_files": "/home/seed/seed-emulator-harness/examples/internet/B00_mini_internet/output/docker-compose.yml",
+      "com.docker.compose.project.working_dir": "/home/seed/seed-emulator-harness/examples/internet/B00_mini_internet/output",
+      "com.docker.compose.service": "brdnode_150_router0",
+      "com.docker.compose.version": "2.37.1",
+      "org.opencontainers.image.ref.name": "ubuntu",
+      "org.opencontainers.image.version": "20.04",
+      "org.seedsecuritylabs.seedemu.meta.asn": "150",
+      "org.seedsecuritylabs.seedemu.meta.loopback_addr": "10.0.0.16",
+      "org.seedsecuritylabs.seedemu.meta.net.0.address": "10.150.0.254/24",
+      "org.seedsecuritylabs.seedemu.meta.net.0.name": "net0",
+      "org.seedsecuritylabs.seedemu.meta.net.1.address": "10.100.0.150/24",
+      "org.seedsecuritylabs.seedemu.meta.net.1.name": "ix100",
+      "org.seedsecuritylabs.seedemu.meta.nodename": "router0",
+      "org.seedsecuritylabs.seedemu.meta.role": "BorderRouter"
+    }
+  }
+]

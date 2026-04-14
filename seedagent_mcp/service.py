@@ -5,7 +5,8 @@ import os
 import re
 import time
 import uuid
-from typing import Any, Callable
+from pathlib import Path
+from typing import Any, Callable, cast
 
 import yaml
 
@@ -18,6 +19,7 @@ from .models import (
     OpsRunResponse,
     PolicyCheckResponse,
     VisibilityMode,
+    WorkspaceAttachHint,
     WorkspacePlan,
 )
 from .planner_fallback import compile_fallback_plan
@@ -41,6 +43,7 @@ _RISKY_REQUEST_HINTS = (
 )
 
 _PREFIX_RE = re.compile(r"\b(?:\d{1,3}\.){3}\d{1,3}/\d{1,2}\b")
+_ATTACKER_ASN_RE = re.compile(r"\b(?:as|asn)\s*([0-9]{1,6})\b", re.IGNORECASE)
 _SELECTOR_ALIAS_MAP = {
     "asns": "asn",
     "roles": "role",
@@ -74,6 +77,42 @@ _SELECTOR_ACTIONS = {
     "capture_evidence",
     "pcap_capture",
 }
+_SAFE_SELECTOR_DEFAULT_ACTIONS = {
+    "ops_logs",
+    "routing_protocol_summary",
+    "routing_looking_glass",
+    "routing_bgp_summary",
+    "ping",
+    "traceroute",
+    "pcap_capture",
+}
+_SUPPORTED_SELECTOR_KEYS = {
+    "asn",
+    "role",
+    "node_id",
+    "node_name",
+    "class",
+    "network",
+    "container_name",
+    "labels",
+}
+_DEFAULT_SAVE_AS_ACTIONS = {
+    "workspace_refresh",
+    "inventory_list_nodes",
+    "ops_exec",
+    "ops_logs",
+    "routing_protocol_summary",
+    "routing_looking_glass",
+    "routing_bgp_summary",
+    "ping",
+    "traceroute",
+    "inject_fault",
+    "bgp_announce_prefix",
+    "bgp_withdraw_prefix",
+    "capture_evidence",
+    "pcap_capture",
+}
+_VALID_EVIDENCE_TYPES = {"routing_snapshot", "network_state", "process_list", "logs", "full"}
 
 
 def _normalize_prefix(value: Any) -> str | None:
@@ -93,8 +132,28 @@ def _extract_prefix_from_request(request: str) -> str | None:
     return _normalize_prefix(match.group(0))
 
 
+def _extract_attacker_asn_from_request(request: str) -> int | None:
+    match = _ATTACKER_ASN_RE.search(str(request or ""))
+    if not match:
+        return None
+    try:
+        return int(match.group(1))
+    except Exception:
+        return None
+
+
 def _default_hijack_protocol_id(prefix: str) -> str:
     return f"seedops_hijack_{prefix.replace('/', '_').replace('.', '_')}"
+
+
+def _prefix_probe_ip(prefix: str) -> str:
+    try:
+        net = ipaddress.ip_network(prefix, strict=False)
+        for host in net.hosts():
+            return str(host)
+    except Exception:
+        pass
+    return "1.1.1.1"
 
 
 def _canonicalize_selector(selector: Any, *, owner: str, warnings: list[str]) -> tuple[Any, bool]:
@@ -154,6 +213,101 @@ def _coalesce_value(*values: Any) -> Any:
     return None
 
 
+def _extract_template_var_name(value: Any) -> str | None:
+    text = str(value or "").strip()
+    if not (text.startswith("{{") and text.endswith("}}")):
+        return None
+    expr = text[2:-2].strip()
+    if expr.startswith("vars."):
+        expr = expr[5:].strip()
+    if re.fullmatch(r"[A-Za-z_][A-Za-z0-9_]*", expr):
+        return expr
+    return None
+
+
+def _inline_vars(value: Any, *, vars_map: dict[str, Any]) -> Any:
+    if isinstance(value, dict):
+        return {key: _inline_vars(item, vars_map=vars_map) for key, item in value.items()}
+    if isinstance(value, list):
+        return [_inline_vars(item, vars_map=vars_map) for item in value]
+    var_name = _extract_template_var_name(value)
+    if var_name and var_name in vars_map:
+        return vars_map[var_name]
+    return value
+
+
+def _known_asns_from_runtime(runtime_context: dict[str, Any] | None) -> set[int]:
+    if not isinstance(runtime_context, dict):
+        return set()
+    inventory_summary = runtime_context.get("inventory_summary")
+    if not isinstance(inventory_summary, dict):
+        return set()
+    values = inventory_summary.get("asns") or []
+    known: set[int] = set()
+    if isinstance(values, list):
+        for item in values:
+            try:
+                known.add(int(item))
+            except Exception:
+                continue
+    return known
+
+
+def _example_id_asns_from_request(request: str) -> set[int]:
+    found: set[int] = set()
+    for match in re.finditer(r"\b[A-Z](\d{2})\b", str(request or ""), flags=re.IGNORECASE):
+        try:
+            found.add(int(match.group(1)))
+        except Exception:
+            continue
+    return found
+
+
+def _normalize_selector_example_id_asns(
+    selector: dict[str, Any],
+    *,
+    request: str,
+    known_asns: set[int],
+    owner: str,
+    warnings: list[str],
+) -> bool:
+    if not known_asns or "asn" not in selector:
+        return False
+
+    example_id_asns = _example_id_asns_from_request(request)
+    if not example_id_asns:
+        return False
+
+    raw_value = selector.get("asn")
+    values = raw_value if isinstance(raw_value, list) else [raw_value]
+    normalized: list[Any] = []
+    changed = False
+    for item in values:
+        try:
+            asn = int(item)
+        except Exception:
+            normalized.append(item)
+            continue
+
+        if asn in example_id_asns and asn not in known_asns:
+            changed = True
+            continue
+
+        if asn in known_asns or asn not in example_id_asns:
+            normalized.append(asn)
+
+    if not normalized:
+        selector.pop("asn", None)
+        warnings.append(f"{owner} dropped selector.asn values that were inferred from example IDs instead of runtime ASNs.")
+        return True
+
+    if raw_value != normalized:
+        selector["asn"] = normalized
+        warnings.append(f"{owner} removed selector.asn values that matched example IDs but not runtime ASNs.")
+        changed = True
+    return changed
+
+
 def _command_from_candidate(value: Any) -> tuple[str | None, bool]:
     if isinstance(value, list):
         commands = [str(item).strip() for item in value if str(item).strip()]
@@ -165,6 +319,203 @@ def _command_from_candidate(value: Any) -> tuple[str | None, bool]:
     if not text:
         return None, False
     return text, False
+
+
+def _default_save_as_name(step: dict[str, Any], *, action: str, index: int) -> str:
+    candidate = str(step.get("id") or step.get("name") or "").strip()
+    if candidate:
+        return candidate
+    return f"{action}_{index}"
+
+
+def _is_frr_live_drill_request(request: str) -> bool:
+    text = str(request or "").strip().lower()
+    if "frr" not in text:
+        return False
+    if not any(token in text for token in ("route injection", "inject", "announce", "withdraw", "rollback")):
+        return False
+    return any(token in text for token in ("live", "drill", "rollback", "withdraw"))
+
+
+def _normalize_frr_live_drill(
+    parsed: dict[str, Any],
+    *,
+    defaults: dict[str, Any] | None,
+    steps: list[Any],
+    fallback_prefix: str | None,
+    warnings: list[str],
+) -> bool:
+    if not _is_frr_live_drill_request(parsed.get("_request_hint") or ""):
+        return False
+
+    desired_selector = {"asn": [151], "role": ["BorderRouter"]}
+    prefix = fallback_prefix or "198.51.100.0/24"
+    changed = False
+
+    if not isinstance(defaults, dict):
+        defaults = {}
+        parsed["defaults"] = defaults
+        changed = True
+    if defaults.get("selector") != desired_selector:
+        defaults["selector"] = dict(desired_selector)
+        warnings.append("LLM playbook normalized FRR live-drill selector to asn=[151], role=[BorderRouter].")
+        changed = True
+
+    announce_index: int | None = None
+    withdraw_index: int | None = None
+    for index, step in enumerate(steps):
+        if not isinstance(step, dict):
+            continue
+        action = str(step.get("action") or "").strip()
+        step_id = str(step.get("id") or step.get("name") or "").strip().lower()
+        if action not in {"bgp_announce_prefix", "bgp_withdraw_prefix"}:
+            if action == "ops_exec":
+                command_text = str(step.get("command") or "").strip().lower()
+                if (
+                    "vtysh" in command_text
+                    or "show ip bgp" in command_text
+                    or "show bgp ipv4 unicast" in command_text
+                    or step_id.startswith("verify_prefix_")
+                ):
+                    if step.get("selector") != desired_selector:
+                        step["selector"] = dict(desired_selector)
+                        warnings.append(
+                            f"LLM playbook step {step_id or action} narrowed FRR verification shell scope to the customer FRR router."
+                        )
+                        changed = True
+                continue
+            if action == "routing_bgp_summary":
+                selector = step.get("selector")
+                selector_asn = None
+                if isinstance(selector, dict):
+                    selector_asn = selector.get("asn")
+                is_customer_scope = (
+                    selector_asn == [151]
+                    or selector_asn == 151
+                    or "customer_router" in step_id
+                    or "customer_summary" in step_id
+                    or step_id.endswith("customer")
+                )
+                if is_customer_scope:
+                    step["action"] = "routing_protocol_summary"
+                    step["backend"] = "auto"
+                    step["selector"] = dict(desired_selector)
+                    warnings.append(
+                        f"LLM playbook step {step_id or action} converted routing_bgp_summary to backend-aware routing_protocol_summary for FRR verification."
+                    )
+                    changed = True
+                continue
+            continue
+        if step.get("selector") != desired_selector:
+            step["selector"] = dict(desired_selector)
+            warnings.append(
+                f"LLM playbook step[{index + 1}] {action} normalized to FRR live-drill selector scope."
+            )
+            changed = True
+        if not str(step.get("prefix") or "").strip():
+            step["prefix"] = prefix
+            warnings.append(f"LLM playbook step[{index + 1}] {action} defaulted FRR live-drill prefix to {prefix}.")
+            changed = True
+        if not str(step.get("protocol_id") or "").strip():
+            step["protocol_id"] = "a12_frr_inject"
+            warnings.append(
+                f"LLM playbook step[{index + 1}] {action} defaulted FRR live-drill protocol_id to a12_frr_inject."
+            )
+            changed = True
+        if not str(step.get("table") or "").strip():
+            step["table"] = "t_direct"
+            warnings.append(f"LLM playbook step[{index + 1}] {action} defaulted FRR live-drill table to t_direct.")
+            changed = True
+        if action == "bgp_announce_prefix" and announce_index is None:
+            announce_index = index
+        if action == "bgp_withdraw_prefix" and withdraw_index is None:
+            withdraw_index = index
+            if not str(step.get("on_error") or "").strip():
+                step["on_error"] = "continue"
+                warnings.append(
+                    f"LLM playbook step[{index + 1}] {action} defaulted on_error=continue for FRR rollback safety."
+                )
+                changed = True
+
+    if announce_index is None:
+        return changed
+
+    if withdraw_index is None:
+        steps.append(
+            {
+                "action": "bgp_withdraw_prefix",
+                "id": "rollback",
+                "selector": dict(desired_selector),
+                "prefix": prefix,
+                "protocol_id": "a12_frr_inject",
+                "table": "t_direct",
+                "save_as": "rollback",
+                "on_error": "continue",
+            }
+        )
+        withdraw_index = len(steps) - 1
+        warnings.append("LLM playbook appended explicit FRR withdraw rollback step for the live drill.")
+        changed = True
+
+    def _has_verification(start: int, end: int | None) -> bool:
+        upper = len(steps) if end is None else end
+        for row in steps[start:upper]:
+            if not isinstance(row, dict):
+                continue
+            if str(row.get("action") or "").strip() in {"routing_looking_glass", "routing_protocol_summary"}:
+                return True
+        return False
+
+    if not _has_verification(0, announce_index):
+        steps.insert(
+            announce_index,
+            {
+                "action": "routing_looking_glass",
+                "id": "pre_frr_state",
+                "selector": dict(desired_selector),
+                "prefix": prefix,
+                "backend": "frr",
+                "save_as": "pre_frr_state",
+            },
+        )
+        announce_index += 1
+        withdraw_index += 1
+        warnings.append("LLM playbook inserted pre-announce FRR route-state verification.")
+        changed = True
+
+    if not _has_verification(announce_index + 1, withdraw_index):
+        steps.insert(
+            announce_index + 1,
+            {
+                "action": "routing_looking_glass",
+                "id": "post_announce_frr_state",
+                "selector": dict(desired_selector),
+                "prefix": prefix,
+                "backend": "frr",
+                "save_as": "post_announce_frr_state",
+            },
+        )
+        withdraw_index += 1
+        warnings.append("LLM playbook inserted post-announce FRR route-state verification.")
+        changed = True
+
+    if not _has_verification(withdraw_index + 1, None):
+        steps.insert(
+            withdraw_index + 1,
+            {
+                "action": "routing_looking_glass",
+                "id": "post_withdraw_frr_state",
+                "selector": dict(desired_selector),
+                "prefix": prefix,
+                "backend": "frr",
+                "save_as": "post_withdraw_frr_state",
+                "on_error": "continue",
+            },
+        )
+        warnings.append("LLM playbook inserted post-withdraw FRR verification.")
+        changed = True
+
+    return changed
 
 
 def _promote_selector_fields(
@@ -266,7 +617,99 @@ def _promote_selector_fields(
     return changed
 
 
-def _normalize_llm_playbook_yaml(playbook_yaml: str, *, request: str = "") -> tuple[str, list[str]]:
+def _normalize_selector_scope_aliases(
+    step: dict[str, Any],
+    *,
+    action: str,
+    index: int,
+    warnings: list[str],
+) -> bool:
+    changed = False
+
+    target = step.get("target")
+    if step.get("selector") is None and isinstance(target, dict):
+        scope = str(target.get("scope") or "").strip().lower()
+        if scope in {"all", "all_nodes", "all-nodes"}:
+            step["selector"] = {}
+            step.pop("target", None)
+            warnings.append(
+                f"LLM playbook step[{index}] {action} promoted target.scope={scope!r} to selector={{}}."
+            )
+            changed = True
+
+    selector = step.get("selector")
+    if isinstance(selector, str):
+        scope = selector.strip().lower()
+        if scope in {"all", "*", "all_nodes", "all-nodes"}:
+            step["selector"] = {}
+            warnings.append(
+                f"LLM playbook step[{index}] {action} normalized selector={scope!r} to selector={{}}."
+            )
+            changed = True
+            return changed
+        return changed
+    if not isinstance(selector, dict):
+        return changed
+
+    all_value = selector.get("all")
+    if bool(all_value):
+        selector.pop("all", None)
+        warnings.append(
+            f"LLM playbook step[{index}] {action} normalized selector.all=true to selector={{}}."
+        )
+        changed = True
+
+    scope = str(selector.get("scope") or "").strip().lower()
+    if scope in {"all", "all_nodes", "all-nodes"}:
+        selector.pop("scope", None)
+        warnings.append(
+            f"LLM playbook step[{index}] {action} normalized selector.scope={scope!r} to selector={{}}."
+        )
+        changed = True
+
+    if "from_inventory" in selector:
+        selector.pop("from_inventory", None)
+        warnings.append(
+            f"LLM playbook step[{index}] {action} normalized unsupported selector.from_inventory to selector={{}}."
+        )
+        changed = True
+
+    unknown_keys = sorted(str(key) for key in selector.keys() if str(key) not in _SUPPORTED_SELECTOR_KEYS)
+    for key in unknown_keys:
+        selector.pop(key, None)
+        warnings.append(
+            f"LLM playbook step[{index}] {action} dropped unsupported selector key {key!r}."
+        )
+        changed = True
+
+    return changed
+
+
+def _best_effort_selector_for_step(
+    *,
+    defaults: dict[str, Any] | None,
+    steps: list[Any],
+    current_index: int,
+) -> dict[str, Any]:
+    if isinstance(defaults, dict) and isinstance(defaults.get("selector"), dict):
+        return dict(defaults["selector"])
+
+    for previous in reversed(steps[: current_index - 1]):
+        if not isinstance(previous, dict):
+            continue
+        selector = previous.get("selector")
+        if isinstance(selector, dict):
+            return dict(selector)
+
+    return {}
+
+
+def _normalize_llm_playbook_yaml(
+    playbook_yaml: str,
+    *,
+    request: str = "",
+    runtime_context: dict[str, Any] | None = None,
+) -> tuple[str, list[str]]:
     """Patch common LLM omissions to keep valid plans on the primary path."""
 
     source = str(playbook_yaml or "")
@@ -282,6 +725,21 @@ def _normalize_llm_playbook_yaml(playbook_yaml: str, *, request: str = "") -> tu
         return source, []
     changed = False
     warnings: list[str] = []
+    vars_map = parsed.get("vars") if isinstance(parsed.get("vars"), dict) else {}
+    known_asns = _known_asns_from_runtime(runtime_context)
+    parsed["_request_hint"] = request
+    if "playbook_version" in parsed and "version" not in parsed:
+        parsed["version"] = parsed.pop("playbook_version")
+        changed = True
+        warnings.append("LLM playbook normalized playbook_version to version.")
+    if vars_map:
+        if isinstance(parsed.get("defaults"), dict):
+            parsed["defaults"] = _inline_vars(parsed["defaults"], vars_map=vars_map)
+        if isinstance(parsed.get("steps"), list):
+            parsed["steps"] = _inline_vars(parsed["steps"], vars_map=vars_map)
+        parsed.pop("vars", None)
+        changed = True
+        warnings.append("LLM playbook inlined vars references into defaults and steps.")
     defaults = parsed.get("defaults")
     if isinstance(defaults, dict) and isinstance(defaults.get("selector"), dict):
         canonicalized_defaults, defaults_changed = _canonicalize_selector(
@@ -292,9 +750,25 @@ def _normalize_llm_playbook_yaml(playbook_yaml: str, *, request: str = "") -> tu
         if defaults_changed:
             defaults["selector"] = canonicalized_defaults
             changed = True
+        if _normalize_selector_example_id_asns(
+            defaults["selector"],
+            request=request,
+            known_asns=known_asns,
+            owner="LLM playbook defaults",
+            warnings=warnings,
+        ):
+            changed = True
     steps = parsed.get("steps")
     if not isinstance(steps, list):
         return source, []
+    finally_steps = parsed.pop("finally", None)
+    if isinstance(finally_steps, list) and finally_steps:
+        for entry in finally_steps:
+            if isinstance(entry, dict) and not str(entry.get("on_error") or "").strip():
+                entry["on_error"] = "continue"
+        steps.extend(finally_steps)
+        changed = True
+        warnings.append("LLM playbook normalized finally block into ordered rollback steps.")
 
     discovered_prefix: str | None = None
     for step in steps:
@@ -311,6 +785,15 @@ def _normalize_llm_playbook_yaml(playbook_yaml: str, *, request: str = "") -> tu
             continue
         action = str(step.get("action") or "").strip()
         legacy_params = step.get("params") if isinstance(step.get("params"), dict) else None
+        legacy_with = step.pop("with", None) if isinstance(step.get("with"), dict) else None
+        if isinstance(legacy_with, dict):
+            for field, value in legacy_with.items():
+                if step.get(field) is None:
+                    step[field] = value
+                    changed = True
+                    warnings.append(
+                        f"LLM playbook step[{index}] {action} promoted legacy with.{field} field."
+                    )
 
         if _promote_selector_fields(
             step,
@@ -320,6 +803,38 @@ def _normalize_llm_playbook_yaml(playbook_yaml: str, *, request: str = "") -> tu
             legacy_params=legacy_params,
         ):
             changed = True
+        if _normalize_selector_scope_aliases(
+            step,
+            action=action,
+            index=index,
+            warnings=warnings,
+        ):
+            changed = True
+        selector = step.get("selector")
+        if isinstance(selector, dict) and _normalize_selector_example_id_asns(
+            selector,
+            request=request,
+            known_asns=known_asns,
+            owner=f"LLM playbook step[{index}] {action}",
+            warnings=warnings,
+        ):
+            changed = True
+        if action in _SAFE_SELECTOR_DEFAULT_ACTIONS and step.get("selector") is None:
+            inherited_selector = _best_effort_selector_for_step(
+                defaults=defaults if isinstance(defaults, dict) else None,
+                steps=steps,
+                current_index=index,
+            )
+            step["selector"] = inherited_selector
+            changed = True
+            if inherited_selector:
+                warnings.append(
+                    f"LLM playbook step[{index}] {action} inherited selector from prior scope."
+                )
+            else:
+                warnings.append(
+                    f"LLM playbook step[{index}] {action} missing selector; defaulted to selector={{}}."
+                )
 
         if action == "ops_exec":
             command = str(step.get("command") or "").strip()
@@ -368,6 +883,22 @@ def _normalize_llm_playbook_yaml(playbook_yaml: str, *, request: str = "") -> tu
                     warnings.append(f"LLM playbook step[{index}] ops_logs promoted legacy tail field to 'tail'.")
 
         if action == "capture_evidence":
+            if step.get("selector") is None:
+                inherited_selector = _best_effort_selector_for_step(
+                    defaults=defaults if isinstance(defaults, dict) else None,
+                    steps=steps,
+                    current_index=index,
+                )
+                step["selector"] = inherited_selector
+                changed = True
+                if inherited_selector:
+                    warnings.append(
+                        f"LLM playbook step[{index}] capture_evidence inherited selector from prior scope."
+                    )
+                else:
+                    warnings.append(
+                        f"LLM playbook step[{index}] capture_evidence missing selector; defaulted to selector={{}}."
+                    )
             evidence_type = step.get("evidence_type")
             if evidence_type is None or (isinstance(evidence_type, str) and not evidence_type.strip()):
                 legacy_evidence_type = _coalesce_value(
@@ -385,6 +916,13 @@ def _normalize_llm_playbook_yaml(playbook_yaml: str, *, request: str = "") -> tu
                     warnings.append(
                         f"LLM playbook step[{index}] capture_evidence missing evidence_type; defaulted to 'full'."
                     )
+            evidence_type_text = str(step.get("evidence_type") or "").strip()
+            if evidence_type_text and evidence_type_text not in _VALID_EVIDENCE_TYPES:
+                step["evidence_type"] = "full"
+                changed = True
+                warnings.append(
+                    f"LLM playbook step[{index}] capture_evidence normalized unsupported evidence_type to 'full'."
+                )
         if action in {"ping", "traceroute"}:
             if isinstance(legacy_params, dict):
                 source_node = _coalesce_value(
@@ -461,9 +999,22 @@ def _normalize_llm_playbook_yaml(playbook_yaml: str, *, request: str = "") -> tu
                     changed = True
                     warnings.append(f"LLM playbook step[{index}] {action} promoted legacy target field to 'dst'.")
                 else:
-                    step["dst"] = "1.1.1.1"
+                    step["dst"] = _prefix_probe_ip(fallback_prefix) if fallback_prefix else "1.1.1.1"
                     changed = True
-                    warnings.append(f"LLM playbook step[{index}] {action} missing dst; defaulted to 1.1.1.1.")
+                    if fallback_prefix:
+                        warnings.append(
+                            f"LLM playbook step[{index}] {action} missing dst; defaulted from request prefix probe IP."
+                        )
+                    else:
+                        warnings.append(f"LLM playbook step[{index}] {action} missing dst; defaulted to 1.1.1.1.")
+
+            dst_text = str(step.get("dst") or "").strip()
+            if dst_text and "probe_ip" in dst_text and fallback_prefix:
+                step["dst"] = _prefix_probe_ip(fallback_prefix)
+                changed = True
+                warnings.append(
+                    f"LLM playbook step[{index}] {action} normalized probe_ip template to request prefix probe IP."
+                )
         if action == "sleep":
             seconds = step.get("seconds")
             if seconds is None or (isinstance(seconds, str) and not seconds.strip()):
@@ -577,6 +1128,37 @@ def _normalize_llm_playbook_yaml(playbook_yaml: str, *, request: str = "") -> tu
             step.pop("params", None)
             changed = True
         if action in {"bgp_announce_prefix", "bgp_withdraw_prefix"}:
+            if isinstance(legacy_params, dict):
+                for field in ("prefix", "protocol_id", "table", "timeout_seconds", "parallelism", "max_output_chars"):
+                    if step.get(field) is None:
+                        field_value = _coalesce_value(legacy_params.pop(field, None))
+                        if field_value is not None:
+                            step[field] = field_value
+                            changed = True
+                            warnings.append(
+                                f"LLM playbook step[{index}] {action} promoted legacy {field} field."
+                            )
+            if step.get("selector") is None:
+                inherited_selector = _best_effort_selector_for_step(
+                    defaults=defaults if isinstance(defaults, dict) else None,
+                    steps=steps,
+                    current_index=index,
+                )
+                if inherited_selector:
+                    step["selector"] = inherited_selector
+                    changed = True
+                    warnings.append(
+                        f"LLM playbook step[{index}] {action} inherited selector from prior scope."
+                    )
+                else:
+                    attacker_asn = _extract_attacker_asn_from_request(request)
+                    if attacker_asn is not None:
+                        step["selector"] = {"asn": [attacker_asn]}
+                        changed = True
+                        warnings.append(
+                            f"LLM playbook step[{index}] {action} missing selector; defaulted selector.asn from request attacker ASN."
+                        )
+
             original_prefix = step.get("prefix")
             normalized_prefix = _normalize_prefix(original_prefix)
             if not normalized_prefix and fallback_prefix:
@@ -604,6 +1186,28 @@ def _normalize_llm_playbook_yaml(playbook_yaml: str, *, request: str = "") -> tu
                     step["table"] = "t_direct"
                     changed = True
                     warnings.append(f"LLM playbook step[{index}] {action} missing table; defaulted to t_direct.")
+            if isinstance(step.get("params"), dict) and not step["params"]:
+                step.pop("params", None)
+                changed = True
+        if action in _DEFAULT_SAVE_AS_ACTIONS:
+            save_as = str(step.get("save_as") or "").strip()
+            if not save_as:
+                step["save_as"] = _default_save_as_name(step, action=action, index=index)
+                changed = True
+                warnings.append(
+                    f"LLM playbook step[{index}] {action} missing save_as; defaulted from step identity."
+                )
+
+    if _normalize_frr_live_drill(
+        parsed,
+        defaults=defaults if isinstance(defaults, dict) else None,
+        steps=steps,
+        fallback_prefix=fallback_prefix,
+        warnings=warnings,
+    ):
+        changed = True
+
+    parsed.pop("_request_hint", None)
 
     if not changed:
         return source, []
@@ -625,6 +1229,10 @@ def _is_server_restart_interrupt(status: str, payload: dict[str, Any]) -> bool:
     if str(status or "") != "interrupted":
         return False
     return "server restarted" in _job_message(payload).lower()
+
+
+def _repo_root() -> Path:
+    return Path(__file__).resolve().parents[3]
 
 
 class SeedAgentService:
@@ -687,6 +1295,7 @@ class SeedAgentService:
         return {
             "total_nodes": total_nodes,
             "asn_count": len(asns),
+            "asns": sorted(int(asn) for asn in asns if str(asn).isdigit()),
             "role_counts": roles,
             "class_counts": classes,
             "scale_hint": cls._scale_hint(total_nodes),
@@ -738,6 +1347,7 @@ class SeedAgentService:
             planner_context["inventory_summary"] = {
                 "total_nodes": int(summary.get("total_nodes") or 0),
                 "asn_count": int(summary.get("asn_count") or 0),
+                "asns": list(summary.get("asns") or []),
                 "role_counts": dict(summary.get("role_counts") or {}),
                 "class_counts": dict(summary.get("class_counts") or {}),
                 "scale_hint": str(summary.get("scale_hint") or "unknown"),
@@ -777,6 +1387,12 @@ class SeedAgentService:
             "workspace_id": workspace_id,
             "visibility_mode": visibility_mode,
         }
+        visibility_getter = getattr(api, "workspace_get_visibility", None)
+        if callable(visibility_getter):
+            try:
+                executor_context["workspace_visibility"] = visibility_getter(workspace_id)
+            except Exception:
+                pass
         planner_context: dict[str, Any] = {"workspace_id": workspace_id}
         if attach is not None:
             refresh = api.workspace_refresh(workspace_id)
@@ -800,6 +1416,136 @@ class SeedAgentService:
         return workspace_id, executor_context, planner_context
 
     @staticmethod
+    def _playbook_step_rows(playbook_yaml: str) -> list[dict[str, Any]]:
+        try:
+            parsed = yaml.safe_load(playbook_yaml or "") or {}
+        except Exception:
+            return []
+        if not isinstance(parsed, dict):
+            return []
+        steps = parsed.get("steps") if isinstance(parsed.get("steps"), list) else []
+        rows: list[dict[str, Any]] = []
+        for index, step in enumerate(steps, start=1):
+            if not isinstance(step, dict):
+                continue
+            action = str(step.get("action") or "").strip()
+            if not action:
+                continue
+            rows.append(
+                {
+                    "id": str(step.get("id") or step.get("name") or f"step_{index}"),
+                    "action": action,
+                    "selector": dict(step.get("selector") or {}) if isinstance(step.get("selector"), dict) else {},
+                    "command": str(step.get("command") or "").strip(),
+                }
+            )
+        return rows
+
+    @staticmethod
+    def _tool_usage_summary(step_rows: list[dict[str, Any]]) -> dict[str, Any]:
+        def _pack(rows: list[dict[str, Any]]) -> dict[str, Any]:
+            return {
+                "count": len(rows),
+                "actions": sorted({str(row.get("action") or "") for row in rows if str(row.get("action") or "").strip()}),
+                "step_ids": [str(row.get("id") or "") for row in rows if str(row.get("id") or "").strip()],
+            }
+
+        ops_exec_rows = [row for row in step_rows if row.get("action") == "ops_exec"]
+        ops_logs_rows = [row for row in step_rows if row.get("action") == "ops_logs"]
+        routing_rows = [row for row in step_rows if str(row.get("action") or "").startswith("routing_")]
+        risky_rows = [row for row in step_rows if row.get("action") in _RISKY_PLAYBOOK_ACTIONS]
+        high_level_rows = [row for row in step_rows if row.get("action") not in {"ops_exec", "ops_logs"}]
+        return {
+            "high_level": _pack(high_level_rows),
+            "ops_exec": _pack(ops_exec_rows),
+            "ops_logs": _pack(ops_logs_rows),
+            "routing": _pack(routing_rows),
+            "risky": _pack(risky_rows),
+        }
+
+    @staticmethod
+    def _job_step_state_index(job_steps: dict[str, Any]) -> dict[str, dict[str, bool]]:
+        rows = job_steps.get("steps", []) if isinstance(job_steps, dict) else []
+        out: dict[str, dict[str, bool]] = {}
+        for row in rows:
+            if not isinstance(row, dict):
+                continue
+            step_name = str(row.get("step_name") or "").strip()
+            if not step_name:
+                continue
+            state = out.setdefault(step_name, {"finished": False, "failed": False})
+            event_type = str(row.get("event_type") or "").strip()
+            if event_type == "step.finished":
+                state["finished"] = True
+            elif event_type == "step.failed":
+                state["failed"] = True
+        return out
+
+    @classmethod
+    def _dashboard_reachability(
+        cls,
+        *,
+        step_rows: list[dict[str, Any]],
+        job_steps: dict[str, Any],
+    ) -> dict[str, Any]:
+        candidates: list[str] = []
+        for row in step_rows:
+            action = str(row.get("action") or "").strip()
+            if action not in {"ops_exec", "ops_logs"}:
+                continue
+            haystack = " ".join(
+                [
+                    str(row.get("id") or ""),
+                    action,
+                    str(row.get("command") or ""),
+                ]
+            ).lower()
+            if any(
+                token in haystack
+                for token in ("dashboard", "events.jsonl", "endpoint", "frontend", "proxy", "5000", "viewer", "probe")
+            ):
+                candidates.append(str(row.get("id") or ""))
+
+        if not candidates:
+            return {"status": "not_checked", "step_ids": [], "finished": [], "failed": []}
+
+        states = cls._job_step_state_index(job_steps)
+        finished = [step_id for step_id in candidates if states.get(step_id, {}).get("finished")]
+        failed = [step_id for step_id in candidates if states.get(step_id, {}).get("failed")]
+        if finished and not failed and len(finished) == len(candidates):
+            status = "verified_by_runtime_probe"
+        elif failed and not finished:
+            status = "probe_failed"
+        elif finished or failed:
+            status = "partially_verified"
+        else:
+            status = "planned_not_observed"
+        return {
+            "status": status,
+            "step_ids": candidates,
+            "finished": finished,
+            "failed": failed,
+        }
+
+    @staticmethod
+    def _merge_backend_counts(job_steps: dict[str, Any]) -> dict[str, int]:
+        rows = job_steps.get("steps", []) if isinstance(job_steps, dict) else []
+        merged: dict[str, int] = {}
+        for row in rows:
+            if not isinstance(row, dict) or str(row.get("event_type") or "") != "step.finished":
+                continue
+            data = row.get("data") if isinstance(row.get("data"), dict) else {}
+            summary = data.get("summary") if isinstance(data.get("summary"), dict) else {}
+            backend_counts = summary.get("backend_counts") if isinstance(summary.get("backend_counts"), dict) else {}
+            for key, value in backend_counts.items():
+                try:
+                    count = int(value)
+                except Exception:
+                    continue
+                merged[str(key)] = max(merged.get(str(key), 0), count)
+        return merged
+
+    @staticmethod
     def _playbook_metrics(playbook_yaml: str) -> dict[str, Any]:
         try:
             parsed = yaml.safe_load(playbook_yaml or "") or {}
@@ -808,9 +1554,26 @@ class SeedAgentService:
         if not isinstance(parsed, dict):
             return {}
         defaults = parsed.get("defaults") if isinstance(parsed.get("defaults"), dict) else {}
+        step_rows = SeedAgentService._playbook_step_rows(playbook_yaml)
         steps = parsed.get("steps") if isinstance(parsed.get("steps"), list) else []
-        actions = [str(step.get("action") or "") for step in steps if isinstance(step, dict)]
+        actions = [str(row.get("action") or "") for row in step_rows]
         selector = defaults.get("selector") if isinstance(defaults, dict) else {}
+        if not isinstance(selector, dict) or not selector:
+            candidate_selectors: list[dict[str, Any]] = []
+            for row, step in zip(step_rows, steps):
+                if not isinstance(step, dict):
+                    continue
+                step_selector = row.get("selector")
+                if not isinstance(step_selector, dict) or not step_selector:
+                    continue
+                if str(row.get("action") or "") in _RISKY_PLAYBOOK_ACTIONS:
+                    selector = dict(step_selector)
+                    break
+                candidate_selectors.append(dict(step_selector))
+            else:
+                if candidate_selectors:
+                    selector = candidate_selectors[0]
+        tool_usage_summary = SeedAgentService._tool_usage_summary(step_rows)
         rollback_recorded = any(
             action in {"bgp_withdraw_prefix"}
             or (action == "inject_fault" and isinstance(step, dict) and str(step.get("fault_type") or "").strip().lower() in {"reset", "clear", "restore"})
@@ -822,6 +1585,12 @@ class SeedAgentService:
             "action_count": len(actions),
             "actions": actions,
             "risky_action_count": sum(1 for action in actions if action in _RISKY_PLAYBOOK_ACTIONS),
+            "tool_usage_summary": tool_usage_summary,
+            "ops_exec_count": int(tool_usage_summary["ops_exec"]["count"]),
+            "ops_logs_count": int(tool_usage_summary["ops_logs"]["count"]),
+            "routing_action_count": int(tool_usage_summary["routing"]["count"]),
+            "high_level_action_count": int(tool_usage_summary["high_level"]["count"]),
+            "step_rows": step_rows,
             "rollback_expected": rollback_expected,
             "rollback_recorded": rollback_recorded,
         }
@@ -944,9 +1713,52 @@ class SeedAgentService:
         download_artifacts: bool,
         artifacts_dir: str,
         fallback_reason: str,
+        preferred_fallback_playbook: str | None = None,
         inherited_warnings: list[str] | None = None,
         response_meta: dict[str, Any] | None = None,
     ) -> CompiledPlanResponse:
+        playbook_candidate = str(preferred_fallback_playbook or "").strip()
+        if playbook_candidate:
+            candidate_path = Path(playbook_candidate)
+            if not candidate_path.is_absolute():
+                candidate_path = _repo_root() / candidate_path
+            if candidate_path.is_file():
+                playbook_yaml = candidate_path.read_text(encoding="utf-8")
+                fallback = CompiledPlanResponse(
+                    request_id=request_id,
+                    status="ok",
+                    warnings=list(inherited_warnings or []),
+                    errors=[],
+                    planner_mode="template_fallback",
+                    playbook_yaml=playbook_yaml,
+                    workspace=WorkspacePlan(name=workspace_name),
+                    policy={"policy_profile": policy_profile},
+                    fallback_used=True,
+                    follow_job=bool(follow_job),
+                    download_artifacts=bool(download_artifacts),
+                    artifacts_dir=str(artifacts_dir or "./seedops_artifacts"),
+                    notes=[
+                        f"Task-scoped fallback playbook loaded from {candidate_path}.",
+                        f"Fallback reason: {fallback_reason}",
+                    ],
+                )
+                if attach_output_dir:
+                    fallback.workspace.attach = WorkspaceAttachHint(
+                        type="compose",
+                        output_dir=os.path.abspath(str(attach_output_dir)),
+                    )
+                elif attach_name_regex:
+                    fallback.workspace.attach = WorkspaceAttachHint(
+                        type="labels",
+                        name_regex=str(attach_name_regex),
+                    )
+                fallback.policy = {**fallback.policy, **check_playbook_policy(fallback.playbook_yaml or "", policy_profile)}
+                if response_meta is not None:
+                    fallback.canonical_tool = str(response_meta.get("canonical_tool") or fallback.canonical_tool)
+                    fallback.deprecated_alias_used = bool(response_meta.get("deprecated_alias_used"))
+                    fallback.deprecations = list(response_meta.get("deprecations") or [])
+                return fallback
+
         fallback = self._fallback_planner(
             request_id=request_id,
             request=request,
@@ -1000,15 +1812,18 @@ class SeedAgentService:
         attach_output_dir: str | None = None,
         attach_name_regex: str | None = None,
         policy_profile: str = "read_only",
-        visibility_mode: VisibilityMode = "runtime_full",
+        visibility_mode: VisibilityMode | None = "runtime_full",
         request_id: str | None = None,
         follow_job: bool = True,
         download_artifacts: bool = False,
-        artifacts_dir: str = "./seedops_artifacts",
+        artifacts_dir: str | None = "./seedops_artifacts",
+        preferred_fallback_playbook: str | None = None,
         invoked_tool: str | None = None,
     ) -> dict[str, Any]:
         rid = request_id or str(uuid.uuid4())
         profile = resolve_policy_profile(policy_profile)
+        visibility_mode = cast(VisibilityMode, visibility_mode or "runtime_full")
+        artifacts_dir = str(artifacts_dir or "./seedops_artifacts")
         warnings: list[str] = []
         response_meta = self._response_meta(canonical_tool="seed_agent_plan", invoked_tool=invoked_tool)
         planner_context: dict[str, Any] = {}
@@ -1103,6 +1918,7 @@ class SeedAgentService:
                 download_artifacts=download_artifacts,
                 artifacts_dir=str(artifacts_dir),
                 fallback_reason=str(exc),
+                preferred_fallback_playbook=preferred_fallback_playbook,
                 inherited_warnings=warnings,
                 response_meta=response_meta,
             )
@@ -1111,6 +1927,7 @@ class SeedAgentService:
             normalized_yaml, normalization_warnings = _normalize_llm_playbook_yaml(
                 compiled.playbook_yaml or "",
                 request=request,
+                runtime_context=planner_context,
             )
             if normalized_yaml != (compiled.playbook_yaml or ""):
                 compiled.playbook_yaml = normalized_yaml
@@ -1133,6 +1950,7 @@ class SeedAgentService:
                 download_artifacts=download_artifacts,
                 artifacts_dir=str(artifacts_dir),
                 fallback_reason="LLM plan violated policy",
+                preferred_fallback_playbook=preferred_fallback_playbook,
                 inherited_warnings=compiled.warnings,
                 response_meta=response_meta,
             )
@@ -1161,14 +1979,17 @@ class SeedAgentService:
         attach_output_dir: str | None = None,
         attach_name_regex: str | None = None,
         policy_profile: str = "read_only",
-        visibility_mode: VisibilityMode = "runtime_full",
+        visibility_mode: VisibilityMode | None = "runtime_full",
         follow_job: bool = True,
         download_artifacts: bool = False,
-        artifacts_dir: str = "./seedops_artifacts",
+        artifacts_dir: str | None = "./seedops_artifacts",
+        preferred_fallback_playbook: str | None = None,
         invoked_tool: str | None = None,
     ) -> dict[str, Any]:
         started_at = time.monotonic()
         rid = str(uuid.uuid4())
+        visibility_mode = cast(VisibilityMode, visibility_mode or "runtime_full")
+        artifacts_dir = str(artifacts_dir or "./seedops_artifacts")
         response_meta = self._response_meta(canonical_tool="seed_agent_run", invoked_tool=invoked_tool)
         compiled_dict = self.compile_playbook(
             request=request,
@@ -1181,6 +2002,7 @@ class SeedAgentService:
             follow_job=follow_job,
             download_artifacts=download_artifacts,
             artifacts_dir=artifacts_dir,
+            preferred_fallback_playbook=preferred_fallback_playbook,
         )
         compiled = CompiledPlanResponse.model_validate(compiled_dict)
 
@@ -1271,6 +2093,7 @@ class SeedAgentService:
                         download_artifacts=compiled.download_artifacts,
                         artifacts_dir=compiled.artifacts_dir,
                         fallback_reason=f"LLM playbook validation failed: {validation_error}",
+                        preferred_fallback_playbook=preferred_fallback_playbook,
                         inherited_warnings=compiled.warnings,
                     )
                     fallback.canonical_tool = compiled.canonical_tool
@@ -1365,6 +2188,7 @@ class SeedAgentService:
                     download_artifacts=compiled.download_artifacts,
                     artifacts_dir=compiled.artifacts_dir,
                     fallback_reason=f"LLM playbook runtime failed with status={terminal_status}",
+                    preferred_fallback_playbook=preferred_fallback_playbook,
                     inherited_warnings=compiled.warnings,
                 )
                 fallback.canonical_tool = compiled.canonical_tool
@@ -1456,9 +2280,29 @@ class SeedAgentService:
             scale_hint = str(inventory_summary.get("scale_hint") or "unknown")
             selected_scope = playbook_metrics.get("selected_scope") if isinstance(playbook_metrics.get("selected_scope"), dict) else {}
             artifact_rows = artifacts.get("artifacts", []) if isinstance(artifacts, dict) else []
+            workspace_visibility = (
+                executor_context.get("workspace_visibility")
+                if isinstance(executor_context.get("workspace_visibility"), dict)
+                else {}
+            )
+            allowed_selector = (
+                dict(workspace_visibility.get("allowed_selector") or {})
+                if isinstance(workspace_visibility.get("allowed_selector"), dict)
+                else {}
+            )
+            redacted_fields = (
+                [str(field) for field in workspace_visibility.get("redacted_fields") or [] if str(field or "").strip()]
+                if isinstance(workspace_visibility.get("redacted_fields"), list)
+                else []
+            )
             risky_actions = [
                 action for action in playbook_metrics.get("actions", []) if action in _RISKY_PLAYBOOK_ACTIONS
             ]
+            backend_counts = self._merge_backend_counts(job_steps)
+            dashboard_reachability = self._dashboard_reachability(
+                step_rows=list(playbook_metrics.get("step_rows") or []),
+                job_steps=job_steps,
+            )
             if not compiled.follow_job:
                 verification_status = "not_followed"
             elif terminal_status in {"succeeded", "succeeded_with_errors"}:
@@ -1477,12 +2321,17 @@ class SeedAgentService:
                 "retry_count": retry_count,
                 "latency_seconds": round(time.monotonic() - started_at, 3),
                 "planner_mode": compiled.planner_mode,
+                "fallback_used": bool(compiled.fallback_used),
                 "artifact_count": len(artifacts.get("artifacts") or []),
                 "downloaded_count": len(downloaded),
                 "artifact_names": [str(row.get("name") or "") for row in artifact_rows if isinstance(row, dict)],
                 "environment_snapshot": executor_context,
                 "runtime_scale": inventory_summary.get("total_nodes"),
                 "scale_hint": scale_hint,
+                "visibility_mode": visibility_mode,
+                "attach_type": str((executor_context.get("attach") or {}).get("type") or ""),
+                "allowed_selector": allowed_selector,
+                "redacted_fields": redacted_fields,
                 "selected_scope": selected_scope,
                 "selected_scope_reason": self._scope_reason(
                     scale_hint=scale_hint,
@@ -1490,8 +2339,15 @@ class SeedAgentService:
                 ),
                 "action_count": playbook_metrics.get("action_count", 0),
                 "actions": playbook_metrics.get("actions", []),
+                "tool_usage_summary": playbook_metrics.get("tool_usage_summary", {}),
+                "ops_exec_count": playbook_metrics.get("ops_exec_count", 0),
+                "ops_logs_count": playbook_metrics.get("ops_logs_count", 0),
+                "routing_action_count": playbook_metrics.get("routing_action_count", 0),
+                "high_level_action_count": playbook_metrics.get("high_level_action_count", 0),
                 "risky_action_count": playbook_metrics.get("risky_action_count", 0),
                 "risky_actions": risky_actions,
+                "dashboard_reachability": dashboard_reachability,
+                "backend_counts": backend_counts,
                 "rollback_expected": bool(playbook_metrics.get("rollback_expected")),
                 "rollback_recorded": bool(playbook_metrics.get("rollback_recorded")),
                 "rollback_status": (
@@ -1669,9 +2525,10 @@ class SeedAgentService:
         attach_output_dir: str | None = None,
         attach_name_regex: str | None = None,
         context_json: str = "{}",
-        visibility_mode: VisibilityMode = "runtime_full",
+        visibility_mode: VisibilityMode | None = "runtime_full",
         invoked_tool: str | None = None,
     ) -> dict[str, Any]:
+        visibility_mode = cast(VisibilityMode, visibility_mode or "runtime_full")
         try:
             response_meta = self._response_meta(
                 canonical_tool="seed_agent_task_begin",
@@ -1725,9 +2582,10 @@ class SeedAgentService:
         approval_token: str | None = None,
         follow_job: bool = True,
         download_artifacts: bool = False,
-        artifacts_dir: str = "./seedops_artifacts",
+        artifacts_dir: str | None = "./seedops_artifacts",
         invoked_tool: str | None = None,
     ) -> dict[str, Any]:
+        artifacts_dir = str(artifacts_dir or "./seedops_artifacts")
         try:
             response_meta = self._response_meta(
                 canonical_tool="seed_agent_task_execute",

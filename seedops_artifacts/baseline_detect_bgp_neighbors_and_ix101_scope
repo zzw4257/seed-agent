@@ -1,0 +1,12 @@
+{
+  "command": "bash -lc '\nset -euo pipefail\nBASE=/var/tmp/seedops/r4_bird_to_frr\npython3 - <<\"PY\"\nimport re, json, pathlib\nbase = pathlib.Path(\"/var/tmp/seedops/r4_bird_to_frr\")\ncfg_paths = [pathlib.Path(\"/etc/bird.conf\")] + sorted(pathlib.Path(\"/etc/bird\").glob(\"*.conf\")) if pathlib.Path(\"/etc/bird\").exists() else [pathlib.Path(\"/etc/bird.conf\")]\ntext = \"\\n\".join(p.read_text(errors=\"ignore\") for p in cfg_paths if p.exists())\nprotos = []\nfor m in re.finditer(r\"protocol\\s+bgp\\s+([A-Za-z0-9_\\-]+)\\s*\\{(.*?)\\}\", text, re.S):\n    name, body = m.group(1), m.group(2)\n    n = re.search(r\"neighbor\\s+([0-9.]+)\\s+as\\s+([0-9]+)\", body)\n    if not n:\n        continue\n    imp = re.search(r\"\\bimport\\s+([^;]+);\", body)\n    exp = re.search(r\"\\bexport\\s+([^;]+);\", body)\n    protos.append({\n        \"protocol\": name,\n        \"neighbor\": n.group(1),\n        \"remote_as\": int(n.group(2)),\n        \"import\": imp.group(1).strip() if imp else None,\n        \"export\": exp.group(1).strip() if exp else None,\n        \"body\": body\n    })\nbase.joinpath(\"bird_bgp_protocols.json\").write_text(json.dumps(protos, indent=2))\nix101 = [p for p in protos if re.search(r\"ix101\", p[\"protocol\"], re.I) or re.search(r\"ix101\", p[\"body\"], re.I)]\nif not ix101:\n    ix101 = protos\nbase.joinpath(\"ix101_or_all_bgp_protocols.json\").write_text(json.dumps(ix101, indent=2))\nprint(json.dumps({\"all_bgp_protocols\": len(protos), \"ix101_scoped_protocols\": len(ix101)}, indent=2))\nPY\n'",
+  "command_hash": "1da9a63dae1b",
+  "counts": {
+    "total": 0,
+    "ok": 0,
+    "fail": 0
+  },
+  "results": [],
+  "backend": "cli",
+  "fail_reasons": {}
+}
