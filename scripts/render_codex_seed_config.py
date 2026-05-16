@@ -162,7 +162,7 @@ def render_config(
         'personality = "pragmatic"\n\n'
         "[model_providers.right_code]\n"
         'name = "right_code"\n'
-        'base_url = "https://www.right.codes/codex/v1"\n'
+        'base_url = "https://right.codes/codex/v1"\n'
         'wire_api = "responses"\n'
         "requires_openai_auth = true\n\n"
         f"[profiles.{SEED_CODEX_PROFILE}]\n"
